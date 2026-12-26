@@ -3,7 +3,7 @@
 script_name("Arizona Helper Unlimited")
 script_description('Универсальный хелпер для игроков Arizona Online и Rodina Online')
 script_author("GreenTechYT")
-script_version("1.8.3")
+script_version("2.0.0")
 -----------------------------------------------[ INIT ]---------------------------------------------
 local worked_dir = getWorkingDirectory():gsub('\\','/')
 pcall(os.remove, worked_dir .. '/Arizona Helper.lua.bak')
@@ -19,14 +19,17 @@ local NEWS_IMG_BASE = REPO_RAW .. '/News/'
 local LIBS_BASE = REPO_RAW .. '/lib/'
 local RES_BASE = REPO_RAW .. '/Resourse/'
 local VEHICLES_BASE = REPO_RAW .. '/SmartVEH/Vehicles'
-local DEFAULT_LIBS = { 
-	'edgo.lua', 
-	'mimgui_piemenu.lua', 
-	'arizona_crasher.lua', 
-	'arizona_backup.lua', 
-	'arizona_network.lua', 
-	'arizona_autodoor.lua', 
-	'arizona_weather_and_time.lua'  
+local FINKAVOZ_BASE = REPO_RAW .. '/Finkovoz/'
+local DEFAULT_LIBS = {
+	'edgo.lua',
+	'mimgui_piemenu.lua',
+	'arizona_crasher.lua',
+	'arizona_backup.lua',
+	'arizona_notify.lua',
+	'arizona_network.lua',
+	'arizona_autodoor.lua',
+	'arizona_weather_and_time.lua',
+	'arizona_camhack.lua'
 }
 local sync_libs
 local UPDATE_STATUS = {
@@ -39,7 +42,10 @@ local UPDATE_STATUS = {
 ------------------------------------------[ INIT CRASH INFO ]---------------------------------------
 local crasher_ok, crasher = pcall(require, 'arizona_crasher')
 if crasher_ok and type(crasher) == 'table' and type(crasher.install) == 'function' then
-	pcall(crasher.install, worked_dir)
+	local ok_i, done_i, state_i = pcall(crasher.install, worked_dir)
+	if ok_i and done_i and state_i == 'updated' then
+		_G.__ah_handler_updated = true
+	end
 end
 --------------------------------------------[ CONNECT LIBS ]----------------------------------------
 print('Подключение библиотек...')
@@ -80,11 +86,12 @@ pcall(function()
 			unsigned short fFlags; int fAnyOperationsAborted; void* hNameMappings; wchar_t* lpszProgressTitle;
 		} SHFILEOPSTRUCTW;
 		int SHFileOperationW(SHFILEOPSTRUCTW* op);
+		long __stdcall ShellExecuteW(void* hwnd, const wchar_t* op, const wchar_t* file, const wchar_t* params, const wchar_t* dir, int show);
 	]]
 	kernel32 = ffi.load('kernel32')
 	shell32 = ffi.load('shell32')
 end)
-local function to_wstr(s)
+function to_wstr(s)
 	if not kernel32 then return nil end
 	local cp, n = 0, kernel32.MultiByteToWideChar(0, 0, s, -1, nil, 0)
 	if n <= 0 then cp = 65001; n = kernel32.MultiByteToWideChar(65001, 0, s, -1, nil, 0) end
@@ -141,6 +148,8 @@ do
 		end,
 	})
 end
+if type(imgui.ClippedList) ~= 'function' then imgui.ClippedList = function(list, render) for _, item in ipairs(list or {}) do render(item) end end end
+
 local fa = require('fAwesome6_solid')
 do
 	local mt = getmetatable(fa)
@@ -155,9 +164,8 @@ do
 				if raw ~= nil then return raw end
 			end
 			inside = true
-			local ok, res = pcall(old_index, t, k)
+			local res = old_index(t, k)
 			inside = false
-			if not ok then res = nil end
 			if res == nil and type(k) == 'string' and not warned[k] then
 				warned[k] = true
 				print('[FA GUARD] Иконка не найдена в fAwesome6_solid: ' .. tostring(k))
@@ -170,14 +178,12 @@ end
 local sampev = require('samp.events')
 local vkeys_ok, vkeys = pcall(require, 'vkeys')
 local dkjson_ok, dkjson = pcall(require, "dkjson")
-
-local function encodeJson(value)
+function encodeJson(value)
     if not dkjson_ok or not dkjson then return nil end
     local ok, text = pcall(dkjson.encode, value)
     return ok and text or nil
 end
-
-local function decodeJson(value)
+function decodeJson(value)
     if not dkjson_ok or not dkjson then return nil end
     local ok, data = pcall(dkjson.decode, value)
     return ok and data or nil
@@ -187,6 +193,7 @@ local sam_ok, sam = pcall(require, "SAMemory")
 local monet_ok, moon_monet = pcall(require, 'MoonMonet')
 local hotkey_ok, hotkey = pcall(require, 'mimgui_hotkeys')
 local pie_ok, pie = pcall(require, 'mimgui_piemenu')
+local notify_ok, notify_mod = pcall(require, 'arizona_notify')
 local autodoor_ok, autodoor_mod = pcall(require, 'arizona_autodoor')
 local wt_ok, wt_mod = pcall(require, 'arizona_weather_and_time')
 local sizeX, sizeY = getScreenResolution()
@@ -202,8 +209,9 @@ do
 	end
 end
 function server_name_safe()
-	local ok, name = pcall(function() return sampGetCurrentServerName() end)
-	if ok and type(name) == 'string' then return name end
+	if type(sampGetCurrentServerName) ~= 'function' then return '' end
+	local name = sampGetCurrentServerName()
+	if type(name) == 'string' then return name end
 	return ''
 end
 --------------------------------------------[ TERMS ]--------------------------------------------
@@ -282,37 +290,43 @@ local TERMS_TEXT = [[
 - Discord: max_rics
 - VK: vk.com/homkarpyt
 ]]
-local function get_terms_text()        return TERMS_TEXT end
-local function render_terms_text()
-	local text_u8 = u8(get_terms_text())
-	for line in text_u8:gmatch('[^\n]+') do
-		if line:match('^%d+%.%s') then imgui.Spacing() end
-		imgui.TextWrapped(line)
-	end
+local TERMS_U8 = u8(TERMS_TEXT)
+function render_terms_text()
+	imgui.PushTextWrapPos(0)
+	imgui.TextUnformatted(TERMS_U8)
+	imgui.PopTextWrapPos()
 end
 --------------------------------------------[ JSON SETTINGS ]---------------------------------------
 local config_dir = worked_dir .. '/Arizona Helper'
 settings = {}
 local backup_ok, backup_lib = pcall(require, 'arizona_backup')
 if not backup_ok or type(backup_lib) ~= 'table' then backup_lib = nil end
-local function backups_enabled(category)
+do
+	if not doesDirectoryExist(config_dir) then pcall(createDirectory, config_dir) end
+	local b_root = config_dir .. '/Backup'
+	local b_other = b_root .. '/Other'
+	if not doesDirectoryExist(b_root) then pcall(createDirectory, b_root) end
+	if not doesDirectoryExist(b_other) then pcall(createDirectory, b_other) end
+	if backup_lib and type(backup_lib.migrate_other) == 'function' then pcall(backup_lib.migrate_other, config_dir) end
+end
+function backups_enabled(category)
 	if settings == nil or settings.general == nil or settings.general.backup_enabled ~= true then return false end
 	local inc = settings.general.backup_include
 	if category and type(inc) == 'table' and inc[category] == false then return false end
 	return true
 end
-local function backup_file_for(path)
+function backup_file_for(path)
 	if backup_lib then return backup_lib.file_for(config_dir, path) end
 	return path .. '.bak'
 end
-local function guest_backup_for(base_file)
+function guest_backup_for(base_file)
 	if backup_lib then return backup_lib.guest_file_for(config_dir, base_file) end
 	return ''
 end
-local function ensure_backup_dir(path)
+function ensure_backup_dir(path)
 	if backup_lib then backup_lib.ensure(config_dir, path) end
 end
-local function copy_file(src, dst)
+function copy_file(src, dst)
 	if backup_lib then return backup_lib.copy(src, dst) end
 	return false
 end
@@ -320,6 +334,13 @@ local default_settings = {
 	general = {
 		version = thisScript().version,
 		disable_device_data = false,
+		analytics = true,
+		beta_tester = false,
+		fraction_mode = 'none',
+		ping = true,
+		report_cd_sec = 3,
+		last_shown_update = '',
+		ny_greeted_year = 0,
 		rp_chat = true,
 		rp_weapon = true,
 		accent_enable = false,
@@ -328,6 +349,8 @@ local default_settings = {
 		piemenu = true,
 		crosshair = true,
 		scoreboard = true,
+		fov = 0,
+		camhack = false,
 		mobile_fastmenu_button = true,
 		mobile_stop_button = true,
 		auto_doklad_post = false,
@@ -338,7 +361,8 @@ local default_settings = {
 		adaptive_cruise = false,
 		aflip_domkrat = false,
 		aflip_domkrat_delay = 5,
-		auto_clicker = false,  	
+		auto_clicker = false,
+		clicker_delay = 300,
 		updater = true,
 		ahm_enabled = true,
 		ahm_cmd = 'ahm',
@@ -346,7 +370,6 @@ local default_settings = {
 		backup_include = { settings = true, modules = true, helper = true, network = true },
 		armory_enable = false,
 		frp_radius = 5,
-		clicker_delay = 300,
 		auto_door = false,
 		wt_enable = false,
 		wt_lock_time = false,
@@ -354,12 +377,33 @@ local default_settings = {
 		wt_lock_weather = false,
 		wt_weather = 0,
 	},
+	sound = {
+		enabled = true,
+		volume = 100,
+	},
+	network = {
+		enabled = true,
+	},
+	vip = {
+		auto_update_members = false,
+	},
+	lead = {
+		spcar_enable = true,
+		fcleaner_enable = true,
+		premium_enable = false,
+		spcar_text = '/rb Внимание! Через 15 секунд будет спавн транспорта организации.&/rb Займите транспорт, иначе он будет заспавнен.&{wait(13000)}&{lmenu_spcar}',
+		fcleaner_reason = 'Пропал из штата ({number} дней не в игре)',
+	},
 	notifications = {
+		mode = 'both',
+		overlay = true,
+		chat_mention = true,
+		messenger_mention = true,
 		hotkeys = true,
 		fraction = true,
 		updates = true,
 		libs = true,
-		vehicle_config = true,
+		messenger = true,
 		wanted = true,
 		auto_wanted = true,
 		auto_su = true,
@@ -373,27 +417,61 @@ local default_settings = {
 		insurance = true,
 		cruise = true,
 		auto_features = true,
-		auto_mask = true,
 		docs = true,
 		mj_smart_systems = true,
 		prison_smart_systems = true,
 		grp_hints = true,
 		saves = true,
+		post = true,
+		patrool = true,
+		fires = true,
+		weather = true,
+		camera = true,
+		members = true,
+		orglists = true,
+		zeks = true,
+		afind = true,
+		sob = true,
+		forensic = true,
+		binder = true,
+		commands = true,
+		premium = true,
+		lead = true,
+		accounts = true,
+		auto_mask = true,
+		auto_repair = true,
+		auto_lic = true,
+		weapon = true,
+		interface = true,
 	},
 	reports = {
 		post = {
 			active = 0,
+			active_start = 0,
+			active_end = 0,
 			items = {
-				{ name = 'Пост и время', text = '/r Докладывает {nick}. Пост: {post}, состояние {code}.&/r Нахожусь на посту уже {time}.' },
-				{ name = 'Кратко', text = '/r {nick}: пост {post}, состояние {code}, на посту {time}.' },
+				{ name = 'Пост и время', stage = 'report', text = '/r Докладывает {nick}. Пост: {post}, состояние {code}.&/r Нахожусь на посту уже {time}.' },
+				{ name = 'Кратко', stage = 'report', text = '/r {nick}: пост {post}, состояние {code}, на посту {time}.' },
 			},
 		},
 		patrool = {
 			active = 0,
+			active_start = 0,
+			active_end = 0,
 			items = {
-				{ name = 'С юнитом', text = '/r Патрулирую уже {time} в составе юнита {units}, состояние {code}.' },
-				{ name = 'Без юнита', text = '/r Патрулирую уже {time}, состояние {code}.' },
+				{ name = 'С юнитом', stage = 'report', text = '/r {nick} на CONTROL.&/r Продолжаю патруль, нахожусь в районе {area} ({square}).&/r Патрулирую уже {time} в составе юнита {units}, состояние {code}.' },
+				{ name = 'Без юнита', stage = 'report', text = '/r {nick} на CONTROL.&/r Продолжаю патруль, нахожусь в районе {area} ({square}).&/r Патрулирую уже {time}, состояние {code}.' },
 			},
+		},
+		fires = {
+			active = {},
+			builtin = {},
+			items = {},
+		},
+		misc = {
+			arrest     = '/r Докладывает {nick}. Мною был арестован и доставлен в КПЗ гражданин {arrest_nick} на срок: {arrest_time} мин.',
+			su_request = '/r Прошу обьявить в розыск {stars} степени дело N{id}. Причина: {reason}',
+			code0      = '/r {nick} на CONTROL. {attack_verb} в районе {area} ({square}), состояние CODE 0!&/rb Нападающий: {attacker}[{attacker_id}], он(-а) использует {weapon}!',
 		},
 	},
 	binds = {
@@ -413,6 +491,10 @@ local default_settings = {
 		moonmonet_color = 40703,
 		message_color = 40703,
 		outline_thickness = 1.0,
+		newyear = 'auto',
+		ny_garland = true,
+		ny_snow = true,
+		ny_logo = true,
 	},
 	mj = {
 		auto_time = true,
@@ -442,6 +524,8 @@ local default_settings = {
 			drop = 1200, 
 			place = 1200 
 		},
+		auto_z_info = false,
+		z_info_duration = 60,
 		awanted = false,
 		scan_radius = 50,
 		scan_delay = 2,
@@ -464,11 +548,17 @@ local default_settings = {
 	},
 	md = {
 		auto_doklad_damage = true,
-		auto_doklad_patrool = true,
+		auto_doklad_patrool = false,
 	},
 	mh = {
 		show_grp_info = false,
-		auto_rp_situation = true,
+		auto_rp_situation = false,
+		rp_delay = {
+			heal = 1200,
+			tocar = 1200,
+			zavals = 1200,
+			cars = 1200
+		},
 		price = {
 			ant = 50000,
 			recept = 100000,
@@ -490,6 +580,7 @@ local default_settings = {
 		},
 	},
 	smi = {
+		notify_new_ads = true,
 		show_grp_info = false,
 		ads_buttons = true,
 		ads_history = true,
@@ -497,9 +588,11 @@ local default_settings = {
 		steal_other_ads = false,
 		send_from_history = false,
 		auto_catch_ads = false,
+		auto_catch_delay = 300,
+		send_from_history_delay = 0.5,
 		ai_generate = 
 		{ 
-			enable = false 
+			enable = false, auto = false 
 		},
 	},
 	lc = {
@@ -542,6 +635,7 @@ local default_settings = {
 		auto_lic = { enable = false },
 	},
 	fd = {
+		auto_doklad = true,
 		doklads = {
 			togo = true,
 			here = true,
@@ -559,15 +653,24 @@ local default_settings = {
 		zeks_update_period = 10,
 	},
 	ins = {
+		notify_new_ticket = true,
 		anti_trivoga = true,
 		hint_in_sort = true,
 		auto_input_ticket = true,
-		auto_catch_ticket = true,
+		auto_catch_ticket = false,
 		auto_find_game = false,
 		auto_clicker_step3 = false,
 	},
+	mafia = {
+		finkovozka = {
+			enable = true,
+			auto_route = false,
+			max = 50000000,
+		},
+	},
 	windows_pos = {
 		pie = {x = sizeX * 0.7, y = sizeY * 0.7},
+		grp_info = {x = sizeX / 2 - 150, y = 80},
 		patrool_menu = {x = sizeX / 2, y = sizeY / 2},
 		post_menu = {x = sizeX / 2, y = sizeY / 2},
 		wanteds_menu = {x = sizeX / 1.2, y = sizeY / 2},
@@ -584,33 +687,56 @@ function safe_encode_json(array)
     local ok, encoded = pcall(encodeJson, array)
     if ok then return encoded end
 end
-function merge_defaults(default, loaded)
-    local has_changes = false
-    for key, value in pairs(default) do
-        if type(value) == "table" then
-            if type(loaded[key]) ~= "table" then
-                has_changes = true
-                local old_value = loaded[key]
-                loaded[key] = {}
-                if old_value ~= nil then
-                    print('В ваш локальный конфиг импортировано новое значение: ' .. key .. ' (старое значение "' .. tostring(old_value) .. '" потеряно)')
-                else
-                    print('В ваш локальный конфиг импортировано новое значение: ' .. key)
-                end
-            end
-            if merge_defaults(value, loaded[key]) then
-                has_changes = true
-            end
-        else
-            if loaded[key] == nil then
-                loaded[key] = value
-                print('В ваш локальный конфиг импортировано новое значение: ' .. key .. ' = ' .. tostring(value))
-                has_changes = true
-            end
-        end
-    end
-    return has_changes
+local function copy_default_value(value)
+	if type(value) ~= 'table' then return value end
+	local result = {}
+	for key, item in pairs(value) do result[key] = copy_default_value(item) end
+	return result
 end
+local function is_dense_array(value)
+	if type(value) ~= 'table' then return false end
+	local count, maximum = 0, 0
+	for key in pairs(value) do
+		if type(key) ~= 'number' or key < 1 or key % 1 ~= 0 then return false end
+		count = count + 1
+		if key > maximum then maximum = key end
+	end
+	return count > 0 and count == maximum
+end
+local function clear_table(value)
+	for key in pairs(value) do value[key] = nil end
+end
+function merge_defaults(default, loaded)
+	local has_changes = false
+	if is_dense_array(default) then
+		if next(loaded) ~= nil and not is_dense_array(loaded) then
+			clear_table(loaded)
+			for index, value in ipairs(default) do loaded[index] = copy_default_value(value) end
+			return true
+		end
+		return false
+	end
+	if is_dense_array(loaded) and next(default) ~= nil then
+		clear_table(loaded)
+		for key, value in pairs(default) do loaded[key] = copy_default_value(value) end
+		return true
+	end
+	for key, value in pairs(default) do
+		if type(value) == 'table' then
+			if type(loaded[key]) ~= 'table' then
+				loaded[key] = copy_default_value(value)
+				has_changes = true
+			elseif merge_defaults(value, loaded[key]) then
+				has_changes = true
+			end
+		elseif loaded[key] == nil then
+			loaded[key] = value
+			has_changes = true
+		end
+	end
+	return has_changes
+end
+
 local function deep_copy(orig)
 	if type(orig) ~= 'table' then return orig end
 	local copy = {}
@@ -657,8 +783,10 @@ local function migrate_settings(s)
     local g, u, b = s.general, s.ui, s.binds
     local changed = false
     local function mv(dst, dk, sk)
-        if g[sk] ~= nil and dst[dk] == nil then
-            dst[dk] = g[sk]; g[sk] = nil; changed = true
+        if g[sk] ~= nil then
+            if dst[dk] == nil then dst[dk] = g[sk] end
+            g[sk] = nil
+            changed = true
         end
     end
     mv(u, 'dpi', 'custom_dpi')
@@ -668,6 +796,7 @@ local function migrate_settings(s)
     mv(u, 'background_transparent', 'background_transparent')
     mv(u, 'moonmonet_color', 'moonmonet_theme_color')
     mv(u, 'message_color', 'message_color')
+    mv(u, 'chat_prefix', 'chat_prefix')
     mv(b, 'mainmenu', 'bind_mainmenu')
     mv(b, 'fastmenu', 'bind_fastmenu')
     mv(b, 'leader_fastmenu', 'bind_leader_fastmenu')
@@ -806,91 +935,23 @@ function load_settings()
             end
         end
     end
+    settings.general = settings.general or {}
     local legacy_mode = settings.general.fraction_mode
     settings.general.fraction_mode = nil
     if type(legacy_mode) == 'string' and legacy_mode ~= '' then
         _G._pending_fraction_migration = legacy_mode
     end
+    local changed = migrate_settings(settings)
+    if merge_defaults(default_settings, settings) then changed = true end
     if settings.general.version ~= thisScript().version then
         settings.general.version = thisScript().version
+        changed = true
+    end
+    if changed then
         print('Импортирую новые параметры в локальный конфиг...')
-        merge_defaults(default_settings, settings)
         save_settings()
     end
     print('Настройки хелпера успешно загружены!')
-end
-------------------------------------------------[ FRAC ]--------------------------------------------
-function get_fraction_mode()
-    local acc = current_account()
-    if acc and type(acc.fraction_mode) == 'string' and acc.fraction_mode ~= '' then
-        return acc.fraction_mode
-    end
-    return 'none'
-end
-function set_fraction_mode(mode)
-    local acc = current_account()
-    if acc then
-        local new_mode = mode or 'none'
-        if acc.fraction_mode == new_mode then return end
-        acc.fraction_mode = new_mode
-        save_module('accounts')
-    end
-end
-function isMode(mode)
-    return get_fraction_mode() == mode
-end
-
-load_settings()
-if migrate_settings(settings) then
-    print('Миграция настроек выполнена.')
-    save_settings()
-end
-merge_defaults(default_settings, settings)
-save_settings()
------------------------------------------------[ CHAT ]---------------------------------------------
-CHAT_PREFIX = settings.ui.chat_prefix or 'Arizona Helper'
-function notify(key, msg, color)
-	local n = settings.notifications
-	if type(n) == 'table' and n[key] == false then return end
-	sampAddChatMessage(msg, color or message_color)
-end
-function apply_binder_tags(text)
-	text = tostring(text or '')
-	local tags = MODULE and MODULE.Binder and MODULE.Binder.tag
-	if type(tags) ~= 'table' then return text end
-	return (text:gsub('{([%w_]+)}', function(key)
-		local fn = tags[key]
-		if type(fn) == 'function' then
-			local ok, res = pcall(fn)
-			if ok then return tostring(res or '') end
-		end
-		return '{' .. key .. '}'
-	end))
-end
-function report_cfg(kind)
-	settings.reports = settings.reports or {}
-	local r = settings.reports[kind]
-	if type(r) ~= 'table' then
-		r = { active = 0, items = {} }
-		settings.reports[kind] = r
-	end
-	r.items = r.items or {}
-	return r
-end
-----------------------------------------------[ AUTO DPI ]------------------------------------------
-if not settings.ui.auto_dpi then
-	print('Автоматическое определение DPI интерфейса...')
-	if IS_MOBILE then
-		settings.ui.dpi = MONET_DPI_SCALE
-	else
-		local width_scale = sizeX / 1366
-		local height_scale = sizeY / 768
-		settings.ui.dpi = (width_scale + height_scale) / 2
-	end
-	settings.ui.auto_dpi = true
-	settings.ui.dpi = tonumber(string.format('%.3f', settings.ui.dpi))
-	print('DPI интерфейса: ' .. settings.ui.dpi)
-	save_settings()
 end
 ------------------------------------------[ JSON & MODULES ]----------------------------------------
 local modules = {
@@ -929,7 +990,7 @@ local modules = {
 			dep_tags = {
 				"[Всем]",
 				"[Похитители]",
-				"[Терористы]",
+				"[Террористы]",
 				"[Диспетчер]",
 				'skip',
 				"[МЮ]",
@@ -962,7 +1023,7 @@ local modules = {
 				"[Пра-во]",
 				"[Губернатор]",
 				"[Прокурор]",
-				"[Cудья]",
+				"[Судья]",
 				'skip',
 				"[СМИ]",
 				"[СМИ ЛС]",
@@ -989,7 +1050,7 @@ local modules = {
 				'skip',
 				"[MH]",
 				"[MHF]",
-				"[Min.Healt]",
+				"[Min.Health]",
 				"[LSMC]",
 				"[SFMC]",
 				"[LVMC]",
@@ -1073,7 +1134,7 @@ local modules = {
 		},
 	},
 	members = {
-		name = 'Настройки /members',
+		name = 'Настройки списка сотрудников',
 		path = config_dir .. "/Members.json",
 		data = {
 			custom_members = true,
@@ -1164,205 +1225,209 @@ local modules = {
 		data = {
 			commands = {
 				my = {},
-				police = {
-					{cmd = '55', description = 'Проведение 10-55', text = '/r {my_doklad_nick} на CONTROL. Провожу 10-55 в районе {get_area} ({get_square}), СODE 4.&/m Водитель {get_drived_car} внимание!&/m Говорит {fraction}! Снизьте скорость и прижмитесь к обочине.&/m После остановки заглушите двигатель, и не выходите из транспорта.&/m В случае неподчинения вы будете объявлены в розыск!', arg = '', enable = true, waiting = '2', bind = "[101]"},
-					{cmd = '66', description = 'Проведение 10-66', text = '/r {my_doklad_nick} на CONTROL. Провожу 10-66 в районе {get_area} ({get_square}), СODE 3!&/m Водитель {get_drived_car} внимание!&/m Говорит {fraction}! Немедленно прижмитесь к обочине!&/m В случае неподчинения по вам будет открыт огонь!', arg = '', enable = true, waiting = '2', bind = "[102]"},
-					{cmd = 'zd', description = 'Приветствие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'bk', description = 'Запрос помощи с координатами', text = '/me достал{sex} свой КПК и отправил{sex} координаты в базу данных {fraction_tag}&/bk 10-20&/r {my_doklad_nick} на CONTROL. Срочно нужна помощь, отправил{sex} свои координаты!', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'siren', description = 'Вкл/выкл мигалок в т/с', text = '{switchCarSiren}', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'fara', description = 'Оставить отпечаток на фаре', text = '/me коснулся левой фары {get_nearest_car}&/do Отпечаток успешно оставлен на левой фаре транспортного средства.', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'pas', description = 'Запрос документов',  text = 'Здравствуйте, управление {fraction_tag}, я {fraction_rank} {my_ru_nick}&/do Cлева на груди жетон полицейского, справа именная нашивка с именем.&/me достаёт своё удостоверение из кармана&/showbadge {id}&Прошу предъявить документ, удостоверяющий вашу личность.&/n @{get_nick({id})}, введите /showpass {my_id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'ts', description = 'Выписать штраф',  text = '/do Планшет находится в кармане формы.&/writeticket {id} {arg}&/me вносит изменения в базу штрафов&/todo Оплатите штраф*убирая планшет обратно в карман', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'find', description = 'Поиск игрока',  text = '/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело гражданина N{id}&/me нажал{sex} на кнопку GPS отслеживания местоположения гражданина&/find {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'prs', description = 'Погоня за преступником',  text = '/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело преступника N{id}&/me нажал{sex} на кнопку GPS отслеживания местоположения гражданина&/pursuit {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'su', description = 'Выдать розыск',  text = '/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me вносит изменения в базу данных преступников&/su {id} {number} {arg}&/z {id}&/todo Отлично, преступник в розыске*убирая КПК', arg = '{id} {number} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'fsu', description = 'Запросить выдачу розыска',  text = '/do Рация на тактическом поясе.&/me достал{sex} рацию c пояса, и связавашись с диспетчером, запросил{sex} обьявление человека в розыск&/r {my_doklad_nick} на CONTROL.&/r Прошу обьявить в розыск {number} степени дело N{id}. Причина: {arg}', arg = '{id} {number} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'givefsu', description = 'Выдача розыска по запросу',  text = '/r 10-4, обьявляю гражданина в розыск по запросу офицера {get_rp_nick({id})}!&/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me вносит изменения в базу данных преступников&/su {get_form_su} (по запросу офицера {get_rp_nick({id})})&/todo Отлично, розыск по запросу офицера {get_rp_nick({id})} выдан*убирая КПК', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unsu', description = 'Понизить розыск',  text = '/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me найдя дело N{id} вносит изменения в базу данных преступников&/unsu {id} {number} {arg}', arg = '{id} {number} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'clear', description = 'Снять розыск',  text = '/me достаёт свой КПК и открывает базу данных преступников&/me найдя дело N{id} вносит изменения в базу данных преступников&/clear {id}&/do Дело N{id} больше не находится в списке разыскиваемых преступников.', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'gcuff', description = 'Надеть наручники и вести за собой',  text = '/do Наручники на тактическом поясе.&/todo Я надену на вас наручники*снимая наручники с тактического пояса&/cuff {id}&/todo Не двигайтесь*надевая наручники на человека&/me схватывает задержанного за руки и ведёт его за собой&/gotome {id}&/do Задержанный идёт в конвое.', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'cuff', description = 'Надеть наручники',  text = '/do Наручники на тактическом поясе.&/todo Я надену на вас наручники*снимая наручники с тактического пояса&/cuff {id}&/todo Не двигайтесь*надевая наручники на человека', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'uncuff', description = 'Снять наручники',  text = '/do На тактическом поясе прикреплены ключи от наручников.&/me взяв с пояса ключи от наручников прокрутил{sex} замок наручников задержанного&/uncuff {id}&/todo Ваши руки свободны*убирая ключи от наручники обратно на пояс', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'gtm', description = 'Повести за собой',  text = '/me крепко схватив задержанного, взял{sex} его за руки&/gotome {id}&/do Задержанный идёт в конвое.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'ungtm', description = 'Перестать вести за собой',  text = '/me отпускает руки задержанного и перестаёт вести его за собой&/ungotome {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'bot', description = 'Изьять скрепки у игрока (взлом наручников)',  text = '/me увидел{sex} что задержанный использует скрепки для взлома наручников&/bot {id}&/todo Вы что себе позволяете?!*изымая скрепки у {get_rp_nick({id})}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'ss', description = 'Кричалка',  text = '/s Всем поднять руки вверх, работает {fraction_tag}!', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 't', description = 'Достать тазер',  text = '/taser', arg = '', enable = true, waiting = '2', bind = "[18,49]" },
-					{cmd = 'frl', description = 'Первичный обыск',  text = 'Сейчас я проверю у вас наличие оружия или других острых предметов, не двигайтесь.&/me прощупывает тело задержанного человека&/me прощупывает карманы задержанного человека', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'fr', description = 'Полный обыск',  text = '/do Резиновые перчатки на тактическом поясе.&/todo Сейчас я полностью обыщу вас, на наличие запрещенных предметов*надевая резиновые перчатки&/me прощупывает тело и карманы задержанного человека&/me достаёт из карманов задержанного все его вещи для изучения&/me внимательно осматривает все найденные вещи у задержанного человека&/frisk {id}&/me снимает резиновые перчатки и убирает их на тактический пояск&/do Блокнот с ручкой в нагрудном кармане.&/me берет в руки блокнот с ручкой, и записывает всю информацию про обыск&/me сделав пометки, убирает блокнот с ручкой в нагрудный карман', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'take', description = 'Изьять предметы у игрока (6+)', text = '/do В подсумке находится небольшой зип-пакет.&/me достаёт из подсумка зип-пакет и отрывает его&/me кладёт в зип-пакет изъятые предметы задержанного человека&/take {id}&/do Изъятые предметы в зип-пакете.&/todo Отлично*убирая зип-пакет в подсумок', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true },
-					{cmd = 'camon', description = 'Включить cкрытую боди камеру',  text = '/do К форме прикреплена скрытая боди камера.&/me незаметным движением руки включил{sex} боди камеру.&/do Скрытая боди камера включена и снимает всё происходящее.', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'camoff', description = 'Выключить cкрытую боди камеру',  text = '/do К форме прикреплена скрытая боди камера.&/me незаметным движением руки выключил{sex} боди камеру.&/do Скрытая боди камера выключена и больше не снимает всё происходящее.', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'inc', description = 'Затащить в транспорт',  text = '/me открывает заднюю дверь транспорта&/todo Наклоните голову, здесь дверь*заталкивая задержанного в транспортное средство&/incar {id} {arg}&/me закрывает заднюю дверь транспорта&/do Задержанный в транспортном средстве.', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'ej', description = 'Выбросить из транспорта',  text = '/me открывает дверь транспорта&/me помогает человеку выйти из транспорта&/eject {id}&/me закрывает дверь транспорта', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},	
-					{cmd = 'pl', description = 'Выбросить игрока из его транспорта',  text = '/me резким ударом дубинки разбивает стело транспорта задержанного&/pull {id}&/me выбрасывает задержанного из его транспорта и ударом дубинки оглушает его', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},	
-					{cmd = 'mr', description = 'Зачитать правило Миранды',  text = 'Вы имеете право хранить молчание.&Всё, что вы скажете, может и будет использовано против вас в суде.&Вы имеете право на 1 телефонный звонок, например для вызова частного адвоката.&Ваш адвокат может присутствовать при допросе.&Если вы не можете оплатить услуги адвоката, он будет предоставлен вам государством.&Вам ясны Ваши права?', arg = '', enable = true, waiting = '2', bind = "{}"},	
-					{cmd = 'unmask', description = 'Снять балаклаву с игрока',  text = '/do Задержанный в балаклаве.&/me стягивает балаклаву с головы задеражнного&/unmask {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'arr', description = 'Арестовать (в участке)',  text = '/me включает свой бортовой компютер и вводит код доступа сотрудника&/me заходит в раздел оформления протоколов задержаний и указывает данные&/do Протокол задержания заполнен.&/me вызывает по рации дежурный наряд участка и передаёт им задержанного человека&/arrest', arg = '', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'bribe', description = 'Получение взятки от игрока',  text = '/do Гражданин сейчас ведёт запись через аудио-видео устройства?&/n @{get_nick({id})}, отвечайте на РП, например /do Нет.&{pause}&/do Телефон в кармане.&/me достал{sex} телефон, открыл{sex} заметки, и что-то туда написал{sex}&/do В заметках телефона написан такой текст: {arg}$&/todo Что скажете?*показав телефон преступнику возле себя&{pause}&/bribe {id} {arg} 1', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'rbomb', description = 'Деактивировать бомбу',  text = '/do На тактическом поясе прикреплён сапёрный набор.&/me снимает с пояса сапёрный набор и кладет его на землю, затем открывает его&/do Открытый сапёрный набор находится на земле.&/me достаёт из сапёрного набора пакет с жидким азотом и кладет его на землю&/me достаёт из сапёрного набора отвёртку&/do Отвертка в руках, а пакет с жидким азотом на земле.&/do На корпусе бомбы находится 2 болтика.&/me откручивает болтики с бомбы и убирает их вместе с отвёрткой в сторону&/me аккуратным движением руки вскрывает крышку бомбы&/me внимательно осматривает бомбу&/do Внутри бомбы видна детонирующая часть.&/me достаёт из сапёрного набора кусачки&/do Кусачки в руках.&/me аккуратным движением кусочок разрезает красный провод бомбы&/do Таймер остановился, тиканье со стороны бомбы не слышно.&/me берёт в руки охлаждающий пакет с жидким азотом и кладёт его детонирующую часть бомбы&/removebomb&/do Бомба обезврежена.&/me убирает кусачки и отвёртку обратно в саперный набор и закрывает его', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'delo', description = 'Расследование убийства',  text = '/do Сотрудник прибыл на место убийства.&/todo Такс, что же здесь произошло*осматривая место убийства&/me осматривает и  изучает все улики&{pause}&/me достаёт из подсумка бланк для расследования и ручку&/me заполняет бланк расследования записывая все изученные улики&{pause}&/me записывает в бланк точную дату и время убийства&{pause}&/do Найдено орудие убийства.&/me записывает в бланк орудие убийства&{pause}&/do Бланк расследования убийства полностью заполнен.&/todo Отлично, расследование окончено*убирая бланк в карман', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'giveplate', description = 'Выдача разрешений на номера',  text = '/do Бланк и ручка в нагрудном кармане.&/me достаёт ручку и бланк из нагрудного кармана&/me заполняет бланк для выдачу разрешения на номерной знак&/do Бланк полностью заполнен.&/todo Вот ваше разрешение, берите*убирая ручку в нагрудный карман&/giveplate {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'agenda', description = 'Выдача повестки игроку',  text = '/do В папке с документами лежит ручка и пустой бланк с надписью Повестка.&/me достаёт из папки ручку с пустым бланком повестки&/me начинает заполнять все необходимые поля на бланке повестки&/do Все данные в повестке заполнены.&/me ставит на повестку штамп и печать {fraction_tag}&/do Готовый бланк повестки в руках.&/todo Не забудьте явиться в военкомат по указанному адресу и времени*передавая повестку&/agenda {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},					},
-				fbi = {
-					{cmd = 'doc', description = 'Запросить документы (FBI)',  text = 'Здравствуйте, я {fraction_rank} {fraction_tag}&/do Cлева на груди спец-жетон ФБР.&/me указывает пальцем на свой спец-жетон на груди&Прошу предъявить документ, удостоверяющий вашу личность.&/n @{get_nick({id})}, введите /showpass {my_id} или /showbadge {my_id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'gar', description = 'Зачитать предупреждение Гаррити', text = 'Вы вызваны для дачи пояснений в рамках внутреннего расследования.&Это добровольный опрос.&Вы имеете право хранить молчание по любым вопросам, ответы на которые могут повлечь ...&... Ваше обвинение в совершении преступления.&К Вам не будут применены дисциплинарные меры исключительно за отказ отвечать на вопросы.&Однако доказательственная ценность Вашего молчания может быть учтена в ходе разбирательства.&Любое заявление, которое Вы решите дать, может быть использовано в качестве ...&... доказательства в текущем разбирательстве.&Вам ясны Ваши права?', arg = '', enable = true, waiting = '2', bind = "{}"},					
-					{cmd = 'priton1', description = 'Обнаружен притон',  text = '/d ФБР - МЮ: В опасном районе найден притон с укропом!&/d ФБР - МЮ: Желающие присоедениться к рейду - в гараж ЛСПД&/d ФБР - МЮ: Возьмите с собой оружие, бронижелет, и обязательно маску!', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'priton2', description = 'Прибытие на притон',  text = '/d ФБР - МЮ: Мы прибыли на територию притона с укропом! Я куратор спец-операции.&/d ФБР - МЮ: Оцепляйте територию, и никого не вступайте на територию притона с укропом.&/d ФБР - МЮ: Кусты укропа срезают только агенты, остальные защищают!', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'priton3', description = 'Конец притона',  text = '/d ФБР - МЮ: Спец-операция "Притон" окончена!&/d ФБР - МЮ: Всем спасибо за участие, можете быть свободны!&/d ФБР - МЮ: Не забудьте убрать ограждения с территории.', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'gwarn', description = 'Выдать спец-выговор',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/gwarn {id} {arg}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'ungwarn', description = 'Снять спец-выговор',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/ungwarn {id}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'dismiss', description = 'Уволить госслужащего (1-4)',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/dismiss {id} {arg}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-				},
-				army = {
-					{cmd = 'pas', description = 'Проверка документов (кпп)', text = 'Здравствуйте, я {fraction_rank} {fraction_tag} - {my_doklad_nick}.&/do Удостоверение находится в левом кармане брюк.&/me достал{sex} удостоверение и раскрыл{sex} его перед человеком.&/do В удостоверении указано: {fraction} - {fraction_rank} {my_doklad_nick}.&Назовите причину прибытия на территорию на нашу базу.&И предоставьте мне свои документы для проверки!', arg = '', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'agenda', description = 'Выдача повестки игроку',  text = '/do В папке с документами лежит ручка и пустой бланк с надписью Повестка.&/me достаёт из папки ручку с пустым бланком повестки&/me начинает заполнять все необходимые поля на бланке повестки&/do Все данные в повестке заполнены.&/me ставит на повестку штамп и печать {fraction_tag}&/do Готовый бланк повестки в руках.&/todo Не забудьте явиться в военкомат по указанному адресу и времени*передавая повестку&/agenda {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'siren', description = 'Вкл/выкл мигалок в т/с', text = '{switchCarSiren}', arg = '', enable = true, waiting = '2', bind = "{}"},
+				hospital = {
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "go", description = "Позвать игрока за собой", text = "Хорошо {get_ru_nick({id})}, следуйте за мной.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "hl", description = "Обычное лечение игрока", text = "/me достаёт из своего медкейса нужное лекарство и передаёт его человеку напротив&/todo Принимайте это лекарство, оно вам поможет*улыбаясь&/heal {id} {get_price_heal}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "hla", description = "Лечение охранника игрока", text = "/me достаёт из своего медкейса лекарство и передаёт его человеку напротив&/todo Давайте своему охраннику это лекарство, оно ему поможет*улыбаясь&/healactor {id} {get_price_actorheal}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "hlb", description = "Лечение игрока от зависимости укропа", text = "/me достаёт из своего медкейса таблетки от зависимости укропа и передаёт их пациенту напротив&/todo Принимайте эти таблетки, и в скором времени Вы излечитесь от зависимости укропа*улыбаясь&/healbad {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "mt", description = "Медосмотр для военного билета", text = "Хорошо, сейчас я проведу вам медосмотр для получения военного ... &... билета по состоянию здоровья, но шанс на успех всего 1 процент!&/mticket {id} {get_price_mticket}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "pilot", description = "Медосмотр для пилотов", text = "Хорошо, сейчас я проведу вам медосмотр для пилотов.&/medcheck {id} {get_price_medosm}&{pause}&Итак...&/me достаёт из медкейса стерильные перчатки и надевает их на руки&/do Перчатки на руках.&/todo Начнём медосмотр*улыбаясь.&Сейчас я проверю ваше горло, откройте рот и высуните язык.&/me достаёт из медкейса фонарик и включив его осматривает горло человека напротив&Хорошо, можете закрывать рот, сейчас я проверю ваши глаза.&/me проверяет реакцию человека на свет, посветив фонарик в глаза&/do Зрачки глаз обследуемого человека сузились.&/todo Отлично*выключая фонарик и убирая его в медкейс&Такс, сейчас я проверю ваше сердцебиение, поэтому приподнимите верхнюю одежду!&/me достаёт из медкейса стетоскоп и приложив его к груди человека проверяет сердцебиение&/do Сердцебиение в районе 65 ударов в минуту.&/todo С сердцебиением у вас всё в порядке*убирая стетоскоп обратно в медкейс&/me снимает со своих рук использованные перчатки и выбрасывает их&Ну что ж я могу вам сказать, со здоровьем у вас всё в порядке, вы свободны!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "medin", description = "Оформление игроку медстраховки", text = "Для оформления медстраховки Вам необходимо оплатить определённую сумму.&Стоимость зависит от срока действия будущей медстраховки.&На 1 неделю - 400.000. На 2 недели - 800.000. На 3 недели - 1.200.000.&Итак, скажите, на какой срок Вам оформить медстраховку?&{pause}&/me достаёт из своего медкейса пустой бланк медстраховки, ручку и печать {fraction_tag}&/me открывает бланк медстраховки и начинает его заполнять, затем ставит печать {fraction_tag}&/me полностью заполнив бланк медстраховки убирает ручку и печать обратно в свой медкейс&/givemedinsurance {id}&/todo Вот ваша медстраховка, берите*протягивая бланк с медстраховкой человеку напротив себя", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "med", description = "Оформление игроку медкарты", text = "Оформление медкарты платное и зависит от её срока действия!&Медкарта на 7 дней - {get_price_med7}&Медкарта на 14 дней - {get_price_med14}&Медкарта на 30 дней - {get_price_med30}&Медкарта на 60 дней - {get_price_med60}&Скажите, вам на какой срок оформить медкарту?&{show_medcard_menu}&Хорошо, тогда приступим к оформлению.&/me достаёт из своего медкейса пустую медкарту, ручку и печать {fraction_tag}&/me открывает пустую медкарту и начинает её заполнять, затем ставит печать {fraction_tag}&/me полностью заполнив медкарту убирает ручку и печать обратно в свой медкейс&/todo Вот ваша медкарта, берите*протягивая заполненную медкарту человеку напротив себя&/medcard {id} {get_medcard_status} {get_medcard_days} {get_medcard_price}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "recept", description = "Выдача игроку рецептов", text = "Стоимость одного рецепта составляет {get_price_recept}&Скажите, сколько Вам требуется рецептов, после чего мы продолжим.&/n Внимание! В течение часа выдаётся максимум 5 рецептов!&{show_recept_menu}&Хорошо, сейчас я выдам вам рецепты.&/me достаёт из своего медкейса бланк для оформления рецептов и начинает его заполнять&/me ставит на бланк рецепта печать {fraction_tag}&/do Бланк успешно заполнен.&/todo Вот, держите!*передавая бланк рецепта человеку напротив&/recept {id} {get_recepts}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ant", description = "Выдача игроку антибиотиков", text = "Стоимость одного антибиотика составляет {get_price_ant}&Скажите, сколько Вам требуется антибиотиков, после чего мы продолжим.&/n Внимание! Вы можете купить от 1 до 20 антибиотиков за один раз!&{show_ant_menu}&Хорошо, сейчас я выдам вам антибиотики.&/me открывает свой медкейс и достаёт из него пачку антибиотиков, после чего закрывает медкейс&/do Антибиотики находятся в руках.&/todo Вот держите, употребляйте их строго по рецепту!*передавая антибиотики человеку напротив&/antibiotik {id} {get_ants}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "osm", description = "Полный медосмотр игрока (РП)", text = "Хорошо, сейчас я проведу вам медосмотр.&Дайте мне вашу медкарту для проверки.&/n @{get_nick({id})}, введите /showmc {my_id}, чтобы показать мне медкарту.&{pause}&/me достаёт из медкейса стерильные перчатки и надевает их на руки&/do Перчатки на руках.&/todo Начнём медосмотр*улыбаясь.&Сейчас я проверю ваше горло, откройте рот и высуните язык.&/n Используйте /me открыл(-а) рот чтоб мы продолжили&{pause}&/me достаёт из медкейса фонарик и включив его осматривает горло человека напротив&Хорошо, можете закрывать рот, сейчас я проверю ваши глаза.&/me проверяет реакцию человека на свет, посветив фонарик в глаза&/do Зрачки глаз обследуемого человека сузились.&/todo Отлично*выключая фонарик и убирая его в медкейс&Такс, сейчас я проверю ваше сердцебиение, поэтому приподнимите верхнюю одежду!&{pause}&/me достаёт из медкейса стетоскоп и приложив его к груди человека проверяет сердцебиение&/do Сердцебиение в районе 65 ударов в минуту.&/todo С сердцебиением у вас всё в порядке*убирая стетоскоп обратно в медкейс&/me снимает со своих рук использованные перчатки и выбрасывает их&Ну что ж я могу вам сказать...&Со здоровьем у вас всё в порядке, вы свободны!", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "gd", description = "Экстренный вызов (/godeath)", text = "/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me просматривает информацию и включает навигатор к выбранному месту экстренного вызова&/godeath {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "exp", description = "Выгнать игрока из больницы", text = "Вы больше не можете здесь находиться, я выгоняю вас из больницы!&/me схватив человека ведёт к выходу из больницы и закрывает за ним дверь&/expel {id} Н.П.Б.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "takeblood", description = "Принять донора на Дне донорства", text = "/me достаёт из стерильного лотка жгут, спиртовую салфетку и вакуумную систему для забора крови, надевает перчатки&/do На столе перед донором лежит стерильный контейнер и бинт.&/me накладывает жгут выше локтевого сгиба, обрабатывает кожу антисептиком и аккуратно вводит иглу в вену&/do Кровь равномерно поступает в контейнер, индикатор наполнения медленно растёт.&/me извлекает иглу, прижимает к месту прокола ватный тампон, сгибает руку пациента и фиксирует повязку&/todo Отлично, теперь немного отдохните и выпейте сладкого чаю*передавая донору стакан воды и памятку&/takeblood {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "flucheck", description = "Осмотр пациента на грипп", text = "/me достаёт из кармана медицинского халата одноразовые перчатки, фонарик и цифровой термометр, надевает перчатки&/do Перчатки надеты, термометр готов к измерению.&/me прикладывает термометр ко лбу пациента, просит открыть рот и осматривает слизистую горла с помощью фонарика&/do На дисплее термометра высвечиваются показания температуры тела.&/me прослушивает дыхание пациента с помощью стетоскопа и оценивает симптомы интоксикации&/todo Давайте посмотрим, что показывают результаты осмотра*сверяясь с первичными признаками недомогания&/flucheck {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fluvaccine", description = "Вакцинация от гриппа (в здании больницы)", text = "/me берёт из бокса ампулу с вакциной против гриппа, проверяет срок годности и набирает препарат в одноразовый шприц&/do Шприц с вакциной и спиртовая салфетка подготовлены к процедуре.&/me обрабатывает область плеча пациента антисептической салфеткой и делает внутримышечную инъекцию&/do Препарат введён, место укола заклеено стерильным пластырем.&/todo Прививка сделана, ближайшие полчаса лучше не перегружать организм*убирая использованный шприц в утилизационный лоток&/fluvaccine {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fluheal", description = "Лечение гриппа", text = "/me открывает медицинский кейс, достаёт жаропонижающие, противовирусные препараты и стакан чистой воды&/do Набор медикаментов для симптоматической и противовирусной терапии разложен на столе.&/me передаёт пациенту нужную дозировку лекарств и воды, контролирует приём и измеряет контрольные показатели&/do Состояние пациента стабилизируется, жар начинает спадать.&/todo Пейте больше тёплой жидкости и соблюдайте постельный режим*записывая данные о лечении в карту пациента&/fluheal {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "flurecept", description = "Назначение курса противогриппозных таблеток", text = "/me берёт бланк рецепта и шариковую ручку, заполняет данные пациента, диагноз и схему приёма противовирусных препаратов&/do На бланке указаны дозировка, кратность приёма и длительность курса лечения.&/me проставляет на рецепте штамп медицинского учреждения и личную подпись врача&/todo Принимайте строго по инструкции и не прерывайте курс раньше срока*протягивая заполненный рецепт пациенту&/flurecept {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "flucall", description = "Принять вызов НПС-носителя гриппа", text = "/me принимает входящий вызов на телефоне и фиксирует координаты пациента&/do В журнале вызовов отмечен новый адрес с пометкой о симптомах гриппа.&/todo Вызов принят, выдвигаюсь к указанной точке*подтверждая принятие вызова по связи&/flucall {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "flunpc", description = "Лечение ближайшего НПС-носителя гриппа", text = "/me подходит к пациенту, достаёт из укладки экспресс-средства от гриппа и антисептик, надевает перчатки&/do Укладка открыта, необходимые препараты находятся под рукой.&/me проводит быстрый осмотр, даёт пациенту противовирусное средство и контролирует его самочувствие&/do Симптомы гриппа у пациента заметно ослабевают.&/todo Уже должно стать легче, берегите себя*убирая медикаменты обратно в укладку&/flunpc {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "mh_grp1", description = "Оказание первой помощи", text = "/me открыл{sex} медицинскую сумку и начал{sex} оказывать первую помощь пострадавшему", arg = "", enable = true, waiting = "2", bind = "{}", in_fastmenu = false},
+					{cmd = "mh_grp2", description = "Завершение оказания помощи", text = "/todo Все будет хорошо*убирая медикаменты обратно в сумку*", arg = "", enable = true, waiting = "2", bind = "{}", in_fastmenu = false},
 				},
 				prison = {
-					{cmd = 't', description = 'Достать тазер',  text = '/taser', arg = '', enable = true, waiting = '2', },
-					{cmd = 'cuff', description = 'Надеть наручники', text = '/do Наручники на тактическом поясе.&/me снимает наручники с пояса и надевает их на задержанного&/cuff {id}&/do Задержанный в наручниках.', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'uncuff', description = 'Снять наручники', text = '/do На тактическом поясе прикреплены ключи от наручников.&/me снимает с пояса ключ от наручников и вставляет их в наручники задержанного&/me прокручивает ключ в наручниках и снимает их с задержанного&/uncuff {id}&/do Наручники сняты с задержанного&/me кладёт ключ и наручники обратно на тактический пояс', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'gotome', description = 'Повести за собой', text = '/me схватывает задержанного за руки и ведёт его за собой&/gotome {id}&/do Задержанный идёт в конвое.', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'ungotome', description = 'Перестать вести за собой', text = '/me отпускает руки задержанного и перестаёт вести его за собой&/ungotome {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'take', description = 'Изьять предметы у игрока (6+)', text = '/do В подсумке находится небольшой зип-пакет.&/me достаёт из подсумка зип-пакет и отрывает его&/me кладёт в зип-пакет изъятые предметы задержанного человека&/take {id}&/do Изъятые предметы в зип-пакете.&/todo Отлично*убирая зип-пакет в подсумок', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'carcer', description = 'Посадка игрока в карцер',text = '/do На поясе висит связка ключей.&/me прислонив заключённого к стене, снял ключ со связки, открыл дверцу камеры&/me лёгкими движениями рук затолкнул заключённого в камеру, после чего закрыл её&/me лёгкими движениями рук закрепил ключ к связке&/carcer {id} {number} {arg}',arg = '{id} {number} {arg}', enable = true, waiting = '2'},
-					{cmd = 'setcarcer', description = 'Смена карцера игроку', text = '/do На поясе висит связка ключей.&/me лёгкими движениями рук снял ключ со связки, открыл свободную камеру и камеру заключённого&/me вытолкнул заключённого из первой камеры, затолкнул во вторую, закрыв двери обоих камер&/me лёгкими движениями рук закрепил ключ к связке&/setcarcer {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2'},
-					{cmd = 'uncarcer', description = 'Выпуск игрока из карцера', text = '/do На поясе висит связка ключей.&/me движениями рук снял ключ со связки, открыл камеру и вытолкнул из неё заключённого&/me закрыл дверцу камеры, закрепил ключ к связке&/uncarcer {id}', arg = '{id}', enable = true, waiting = '2' },
-					{cmd = 'frisk', description = 'Обыск заключённого', text = '/do Перчатки на поясе.&/me схватил перчатки и одел&/do Перчатки одеты.&/me начал нащупывать человека напротив&/frisk {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'punishsu', description = 'Повысить уровень наказания.', text ='/me достаёт свой КПК и открывает базу данных тюрьмы&/me вносит изменения в базу данных тюрьмы&/do Изменения занесены в базу данных тюрьмы.&/punish {id} {number} 2 {arg}', arg = '{id} {number} {arg}', enable = true, waiting = '2'},
-					{cmd = 'punishclear', description = 'Понизить уровень наказания', text = '/me достаёт блокнот из нагрудного кармана&/do Блокнот в руке.&/me открывает его на странице с записями о поведении заключенных.&/do В блокноте видна запись: "{get_rp_nick({id})}, примерное поведение...&/do ...участие в уборке территории, отсутствие нарушений."&/me берёт ручку и записывает новую информацию о заключённом.&/do В блокноте добавлена запись: "Рекомендация на сокращение срока...&/do ...на {number} года за добросовестное выполнение обязанностей."&/me закрывает блокнот и убирает его обратно в карман формы.&/do Данные о заключённом зафиксированы...&/do ...для последующего рассмотрения администрацией.&/punish {id} {number} 1 {arg}', arg = '{id} {number} {arg}', enable = true, waiting = '2'},
+					{cmd = "cuff", description = "Надеть наручники", text = "/do Наручники на поясе.&/cuff {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "uncuff", description = "Снять наручники", text = "/do Ключи от наручников на поясе.&/me достаёт ключ от наручников с пояса&/uncuff {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "gtm", description = "Повести за собой", text = "/todo Следуйте за мной*указывая направление&/gotome {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ungtm", description = "Перестать вести за собой", text = "/todo Оставайтесь здесь*указывая на место рядом&/ungotome {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "t", description = "Достать тазер", text = "/taser", arg = "", enable = true, waiting = "2", bind = "[18,49]"},
+					{cmd = "fr", description = "Полный обыск", text = "/todo Стойте спокойно*надевая резиновые перчатки&/frisk {id}&/me прощупывает все карманы задержанного", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "take", description = "Изъять предметы у игрока (6+)", text = "/me готовит зип-пакет для изъятия предметов&/take {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "carcer", description = "Посадка игрока в карцер", text = "/do На поясе висит связка ключей.&/me прислонив заключённого к стене, снял ключ со связки, открыл дверцу камеры&/me лёгкими движениями рук затолкнул заключённого в камеру, после чего закрыл её&/me лёгкими движениями рук закрепил ключ к связке&/carcer {id} {number} {arg}", arg = "{id} {number} {arg}", enable = true, waiting = "2"},
+					{cmd = "setcarcer", description = "Смена карцера игроку", text = "/do На поясе висит связка ключей.&/me лёгкими движениями рук снял ключ со связки, открыл свободную камеру и камеру заключённого&/me вытолкнул заключённого из первой камеры, затолкнул во вторую, закрыв двери обоих камер&/me лёгкими движениями рук закрепил ключ к связке&/setcarcer {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2"},
+					{cmd = "uncarcer", description = "Выпуск игрока из карцера", text = "/do На поясе висит связка ключей.&/me движениями рук снял ключ со связки, открыл камеру и вытолкнул из неё заключённого&/me закрыл дверцу камеры, закрепил ключ к связке&/uncarcer {id}", arg = "{id}", enable = true, waiting = "2"},
+					{cmd = "punishsu", description = "Повысить уровень наказания.", text = "/me достаёт свой КПК и открывает базу данных тюрьмы&/me вносит изменения в базу данных тюрьмы&/do Изменения занесены в базу данных тюрьмы.&/punish {id} {number} 2 {arg}", arg = "{id} {number} {arg}", enable = true, waiting = "2"},
+					{cmd = "punishclear", description = "Понизить уровень наказания", text = "/me достаёт блокнот из нагрудного кармана&/do Блокнот в руке.&/me открывает его на странице с записями о поведении заключенных.&/do В блокноте видна запись: \"{get_rp_nick({id})}, примерное поведение...&/do ...участие в уборке территории, отсутствие нарушений.\"&/me берёт ручку и записывает новую информацию о заключённом.&/do В блокноте добавлена запись: \"Рекомендация на сокращение срока...&/do ...на {number} года за добросовестное выполнение обязанностей.\"&/me закрывает блокнот и убирает его обратно в карман формы.&/do Данные о заключённом зафиксированы...&/do ...для последующего рассмотрения администрацией.&/punish {id} {number} 1 {arg}", arg = "{id} {number} {arg}", enable = true, waiting = "2"},
 				},
-				hospital = {
-					{cmd = 'siren', description = 'Вкл/выкл мигалок в т/с', text = '{switchCarSiren}', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'go', description = 'Позвать игрока за собой', text = 'Хорошо {get_ru_nick({id})}, следуйте за мной.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'hl', description = 'Обычное лечение игрока', text = '/me достаёт из своего мед.кейса нужное лекарство и передаёт его человеку напротив&/todo Принимайте это лекарство, оно вам поможет*улыбаясь&/heal {id} {get_price_heal}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'hla', description = 'Лечение охранника игрока',  text = '/me достаёт из своего мед.кейса лекарство и передаёт его человеку напротив&/todo Давайте своему охраннику это лекарство, оно ему поможет*улыбаясь&/healactor {id} {get_price_actorheal}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'hlb', description = 'Лечение игрока от зависимости укропа',  text = '/me достаёт из своего мед.кейса таблетки от зависимости укропа и передаёт их пациенту напротив&/todo Принимайте эти таблетки, и в скором времени Вы излечитесь от зависимости укропа*улыбаясь&/healbad {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},	
-					{cmd = 'mt', description = 'Мед.оcмотр для военного билета',  text = 'Хорошо, сейчас я проведу вам мед.осмотр для получения военного ... &... билета по стану здоровья, но шанс на успех всего 1 процент!&/mticket {id} {get_price_mticket}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'pilot', description = 'Мед.осмотр для пилотов',  text = 'Хорошо, сейчас я проведу вам мед.осмотр для пилотов.&/medcheck {id} {get_price_medosm}&{pause}&И так...&/me достаёт из мед.кейса стерильные перчатки и надевает их на руки&/do Перчатки на руках.&/todo Начнём мед.осмотр*улыбаясь.&Сейчас я проверю ваше горло, откройте рот и высуните язык.&/me достаёт из мед.кейса фонарик и включив его осматривает горло человека напротив&Хорошо, можете закрывать рот, сейчас я проверю ваши глаза.&/me проверяет реакцию человека на свет, посветив фонарик в глаза&/do Зрачки глаз обследуемого человека сузились.&/todo Отлично*выключая фонарик и убирая его в мед.кейс&Такс, сейчас я проверю ваше сердцебиение, поэтому приподнимите верхную одежду!&/me достаёт из мед.кейса стетоскоп и приложив его к груди человека проверяет сердцебиение&/do Сердцебиение в районе 65 ударов в минуту.&/todo С сердцебиением у вас все в порядке*убирая стетоскоп обратно в мед.кейс&/me снимает со своих рук использованные перчатки и выбрасывает их&Ну что-ж я могу вам сказать, со здоровьем у вас все в порядке, вы свободны!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'medin', description = 'Оформление игроку мед.страховки',  text = 'Для оформления мед.страховки Вам необходимо оплатить определнную cумму.&Стоимость зависит от срока действия будущей мед.страховки.&На 1 неделю - $4ОО.ООО. На 2 недели - $8ОО.ООО. На 3 недели - $1.2ОО.ООО.&И так, скажите, на какой срок Вам оформить мед.страховку?&{pause}&/me достаёт из своего мед.кейса пустой бланк мед.страховки, ручку и печать {fraction_tag}&/me открывает бланк мед.страховки и начинает его заполнять, затем ставит печать {fraction_tag}&/me полностью заполнив бланк мед.страховки убирает ручку и печать обратно в свой мед.кейс&/givemedinsurance {id}&/todo Вот ваша мед.страховка, берите*протягивая бланк с мед.страховкой человеку напротив себя', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'med', description = 'Оформление игроку мед.карты',  text = 'Оформление мед. карты платное и зависит от её срока действия!&Мед. карта на 7 дней - ${get_price_med7}&Мед. карта на 14 дней - ${get_price_med14}&Мед. карта на 30 дней - ${get_price_med30}&Мед. карта на 60 дней - ${get_price_med60}&Скажите, вам на какой срок оформить мед. карту?&{show_medcard_menu}&Хорошо, тогда приступим к оформлению.&/me достаёт из своего мед.кейса пустую мед.карту, ручку и печать {fraction_tag}&/me открывает пустую мед.карту и начинает её заполнять, затем ставит печать {fraction_tag}&/me полностью заполнив мед.карту убирает ручку и печать обратно в свой мед.кейс&/todo Вот ваша мед.карта, берите*протягивая заполненную мед.карту человеку напротив себя&/medcard {id} {get_medcard_status} {get_medcard_days} {get_medcard_price}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'recept', description = 'Выдача игроку рецептов',  text = 'Стоимость одного рецепта составляет ${get_price_recept}&Скажите сколько Вам требуется рецептов, после чего мы продолжим.&/n Внимание! В течении часа выдаётся максимум 5 рецептов!&{show_recept_menu}&Хорошо, сейчас я выдам вам рецепты.&/me достаёт из своего мед.кейса бланк для оформления рецептов и начает его заполнять&/me ставит на бланк рецепта печать {fraction_tag}&/do Бланк успешно заполнен.&/todo Вот, держите!*передавая бланк  рецепта человеку напротив&/recept {id} {get_recepts}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'ant', description = 'Выдача игроку антибиотиков',  text = 'Стоимость одного антибиотика составляет ${get_price_ant}&Скажите сколько Вам требуется антибиотиков, после чего мы продолжим.&/n Внимание! Вы можете купить от 1 до 20 антибитиков за один раз!&{show_ant_menu}&Хорошо, сейчас я выдам вам антибиотики.&/me открывает свой мед.кейс и достаёт из него пачку антибиотиков, после чего закрывает мед.кейс&/do Антибиотики находятся в руках.&/todo Вот держите, употребляйте их строго по рецепту!*передавая антибиотики человеку напротив&/antibiotik {id} {get_ants}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'osm', description = 'Полный мед.осмотр игрока (РП)',  text = 'Хорошо, сейчас я проведу вам мед.осмотр.&Дайте мне вашу мед.карту для проверки.&/n @{get_nick({id})}, введите /showmc {my_id} чтобы показать мне мед.карту.&{pause}&/me достаёт из мед.кейса стерильные перчатки и надевает их на руки&/do Перчатки на руках.&/todo Начнём мед.осмотр*улыбаясь.&Сейчас я проверю ваше горло, откройте рот и высуните язык.&/n Используйте /me открыл(-а) рот чтоб мы продолжили&{pause}&/me достаёт из мед.кейса фонарик и включив его осматривает горло человека напротив&Хорошо, можете закрывать рот, сейчас я проверю ваши глаза.&/me проверяет реакцию человека на свет, посветив фонарик в глаза&/do Зрачки глаз обследуемого человека сузились.&/todo Отлично*выключая фонарик и убирая его в мед.кейс&Такс, сейчас я проверю ваше сердцебиение, поэтому приподнимите верхную одежду!&{pause}&/me достаёт из мед.кейса стетоскоп и приложив его к груди человека проверяет сердцебиение&/do Сердцебиение в районе 65 ударов в минуту.&/todo С сердцебиением у вас все в порядке*убирая стетоскоп обратно в мед.кейс&/me снимает со своих рук использованные перчатки и выбрасывает их&Ну что-ж я могу вам сказать...&Со здоровьем у вас все в порядке, вы свободны!', arg = '{id}', enable = true, waiting = '2', bind = "{}"}, 
-					{cmd = 'gd', description = 'Экстренный вызов (/godeath)',  text = '/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me просматривает информацию и включает навигатор к выбранному месту экстренного вызова&/godeath {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'exp', description = 'Выгнать игрока из больницы',  text = 'Вы больше не можете здесь находится, я выгоняю вас из больницы!&/me схватив человека ведёт к выходу из больницы и закрывает за ним дверь&/expel {id} Н.П.Б.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
+				gov = {
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "go", description = "Позвать игрока за собой", text = "Хорошо {get_ru_nick({id})}, следуйте за мной.", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "visit", description = "Показать визитку адвоката", text = "/me вытащил{sex} из нагрудного кармана визитку адвоката&/do На визитке написано: \"{my_ru_nick}, адвокат штата\".&/showvisit {id}", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "freely", description = "Предложить услуги адвоката", text = "/do Папка с документами находится в левой руке.&/me открыв папку, вытащил{sex} из неё бланк для освобождения заключённого&/me достав из кармана ручку, заполнил{sex} документ и передал{sex} человеку напротив&/todo Впишите сюда свои данные и поставьте подпись снизу*передавая лист с ручкой&/free {id} 500000", arg = "{id}", enable = true, waiting = "2"},
+					{cmd = "visa", description = "Выдать рабочую визу для VC", text = "Стоимость услуги составляет 600 тысяч. Вы согласны?&Если да, то приступаем к оформлению&{pause}&/do Бланк для оформления визы находится в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда Ваши данные и поставьте подпись снизу*протягивая лист с ручкой&/givevisa {id}", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "tsr", description = "Оповещение ТСР про прибытие", text = "/d [Пра-во] - [ТСР] Заезжаю на вашу территорию для оказания адвокатских услуг!", arg = "", enable = true, waiting = "2"},
+					{cmd = "car", description = "Превратить личное т/с в сертификат", text = "Перед тем, как начать, попрошу полностью опустошить багажник и снять весь тюнинг&А также убедиться, что пробег меньше либо равен 200 км&Если Вы все сделали, то можем приступать&{pause}&Окей, приступаем&/do Бланк для получения сертификата находится в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда Ваши данные и поставьте подпись снизу*протягивая лист с ручкой&/givepass {id}", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "wed", description = "Заключение брака", text = "Добрый день, уважаемые новобрачные и гости!&Уважаемые невеста и жених!&Сегодня - самое прекрасное и незабываемое событие в вашей жизни.&Создание семьи - это начало доброго союза двух любящих сердец.&С этого дня вы пойдёте по жизни рука об руку, вместе переживая и радость счастливых дней, и огорчения.&Создавая семью, вы добровольно приняли на себя великий долг друг перед другом и перед будущим ваших детей.&Перед началом регистрации прошу вас ещё раз подтвердить, является ли ваше решение стать супругами, создать семью&{pause}&С вашего взаимного согласия, выраженного в присутствии свидетелей, ваш брак регистрируется.&Прошу вас в знак любви и преданности друг другу обменяться обручальными кольцами.&/wedding {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2"},
+					{cmd = "pass", description = "Исправить дату рождения в паспорте", text = "/do Бланк для замены информации в паспорте находится в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда новую дату и поставьте подпись снизу*протягивая лист с ручкой&/givepass {id}", arg = "{id}", enable = true, waiting = "2"},
+					{cmd = "givesocial", description = "Выдать соц.жильё новичку", text = "/me взял{sex} документы на Социальное Жильё у {get_ru_nick({id})} для подписания&/do Документы в руках.&/me достал{sex} ручку из правого кармана пиджака, затем подписал{sex} документ&/do Документ на Социальное Жильё подписан.&/me передал{sex} подписанные документы на Соц.Жильё {get_ru_nick({id})}&/givesocial {id}", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "frisk", description = "Обыск (7+)", text = "/do Перчатки находятся в кармане.&/me взял{sex} перчатки из кармана и надел{sex} их&/do Перчатки надеты.&/me начал нащупывать человека напротив&/frisk {id}&/me полностью прощупав человека убрал{sex} перчатки обратно в карман", arg = "{id}", enable = false, waiting = "2"},
+					{cmd = "gwarn", description = "Выдать спецвыговор (8+)", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/gwarn {id} {arg}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = false, waiting = "2", bind = "{}"},
+					{cmd = "ungwarn", description = "Снять спецвыговор (8+)", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/ungwarn {id}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = false, waiting = "2", bind = "{}"},
+					{cmd = "exp", description = "Выгнать игрока из правительства", text = "Вы больше не можете здесь находиться, я выгоняю вас из Мэрии!&/me схватив человека ведёт к выходу из мэрии и закрывает за ним дверь&/expel {id} Н.П.П.", arg = "{id}", enable = true, waiting = "2", in_fastmenu = true},
 				},
-				smi = {
-					{cmd = 'ads', description = 'Открыть список обьявлений',  text = '/newsredak', arg = '', enable = true, waiting = '2', bind = "[18,49]" },
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'go', description = 'Позвать игрока за собой', text = 'Хорошо {get_ru_nick({id})}, следуйте за мной.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'expel', description = 'Выгнать игрока из здания',  text = 'Вы больше не можете здесь находится, я выгоняю вас из здания!&/me схватив человека ведёт к выходу из здания и закрывает за ним дверь&/expel {id} Н.П.Р.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'live_sobes', description = 'Собеседование', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news [Собеседование]: Доброго времени суток, уважаемые граждане Штата!&/news [Собеседование]: С Вами - Я, {fraction_rank} - {my_ru_nick}.&/news [Собеседование]: Давно мечтали изменить свою жизнь в лучшую сторону?&/news [Собеседование]: Поставить новые и не запланированные цели?&/news [Собеседование]: Спешу Вас обрадовать! Ведь именно сейчас ...&/news [Собеседование]: ... проходит собеседование в Радиоцентр {fraction_tag}!&/news [Собеседование]: Что нужно иметь для прохождения собеседования?&/news [Собеседование]: Критерии очень просты, при себе необходимо иметь: ...&/news [Собеседование]: ... Паспорт, мед. карту с отметкой Полностью здоров&/news [Собеседование]: Ведь именно у нас: Доброе и отзывчивое начальство ...&/news [Собеседование]: ... достойный карьерный рост и высокие зарплаты!&/news [Собеседование]: Заинтересовавшихся пройти собеседование ожидаем в ...&/news [Собеседование]: ... холле главного офиса {fraction_tag}.&/news [Собеседование]: А на этом наш эфир подходит к концу!&/news [Собеседование]: С Вами был - Я, {my_ru_nick}. До скорых встреч!&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_mp1', description = 'Викторина "Столицы"', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну! Просьба не перебивать.&/news -°-°-°-° Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news [Викторина]: Добрый день, уважаемые радиослушатели!&/news [Викторина]: У микрофона - {my_ru_nick}!&/news [Викторина]: Сегодня мы проведём - Столицы.&/news [Викторина]: Суть викторины такова: Я говорю вам страну, А вы мне её столицу.&/news [Викторина]: Ответы присылать на номер студии, его вы можете найти...&/news [Викторина]: ...в своём телефоне, в разделе: Контакты.&/news [Викторина]: Призовой Фонд сегодня составляет целый 1 милион долларов!&/news [Викторина]: Ну что же, давайте начинать.&/news [Викторина]: Открывает сегодняшний марафон стран поистине прекрасное государство.&/news [Викторина]: Страна, которая подарила миру необычную поп культуру. И это...&/news [Викторина]: ...Республика Корея. Или как её называют еще - Южная Корея.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Правильный ответ - Сеул...&/news [Викторина]: ...густо населённый город с миллионом развлечений на любой вкус.&/news [Викторина]: Первый правильный ответ мы получили от гражданина...&{pause}&/news [Викторина]: Продолжаем. Следующее Государство известно во всём мире как страна футбола...&/news [Викторина]: ...и самбы - Бразилия.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Как бы абсурдно это не звучало, столица страны Бразилия - Бразилиа.&/news [Викторина]: Ответов было много... Но самым быстрым оказался гражданин...&{pause}&/news [Викторина]: Большую часть следующего государства занимают трудно проходимые Джунгли...&/news [Викторина]: Я говорю о Вьетнаме.&{pause}&/news [Викторина]: На студию поступил правильный ответ!&/news [Викторина]: Столицей Вьетнама является город Ханой.&/news [Викторина]: Правильный ответ нам дал гражданин...&{pause}&/news [Викторина]: Вы, уважаемый радиослушатель, и правда не прогуливали географию в школе.&/news [Викторина]: Именно в этой стране находится действующий вулкан 'Кракатау'.&/news [Викторина]: ...Индонезия.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: И... Правильный ответ... Джакарта.&/news [Викторина]: Город контрастов, в котором переплелись разные языки и культуры...&/news [Викторина]: ...богатство и бедность.&/news [Викторина]: Уверен с этим городом знаком наш слушатель под именем...&{pause}&/news [Викторина]: Ведь именно он и дал правильный ответ!&/news [Викторина]: Густые леса, скалистые острова, горнолыжные курорты. Это всё про...&/news [Викторина]: ...страну - Финляндия.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Правильным ответом является - Хельсинки! И этот ответ дал штата с именем...&{pause}&/news [Викторина]: Больше всего об этой стране знают лыжники и сноубордисты...&/news [Викторина]: ...Австрия.&/news [Викторина]: На студию поступил правильный ответ!&/news [Викторина]: Любой разговор об Австрии всегда сводится к ее столице, и не спроста.&/news [Викторина]: Ведь 'Вена' - крупнейший культурно-исторический центр Европы.&/news [Викторина]: Первым правильный ответ в студию прислал гражданин с именем...&{pause}&/news [Викторина]: И так, сейчас я озвучу победителя нашей викторины, вы готовы?&{pause}&/news [Викторина]: Просим победителя приехать к нам за наградой...&/news [Викторина]: На этом наша викторина окончена, спасибо всем вам за участие!&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_mp2', description = 'Викторина "Математика"', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news [Викторина]: Добрый день, уважаемые радиослушатели!&/news [Викторина]: У микрофона - {my_ru_nick}!&/news [Викторина]: Сегодня мы проведём викторину - Математика.&/news [Викторина]: Суть викторины: Я говорю вам примеры, а вы мне ответы на них.&/news [Викторина]: В примерах могут использоваться такие операторы, как...&/news [Викторина]: ...сложение +, умножение *, вычитание -, деление /.&/news [Викторина]: Ответы присылать на номер студии, его вы можете найти...&/news [Викторина]: ...в своём телефоне, в разделе: Контакты.&/news [Викторина]: Призовой Фонд сегодня составляет аж целых 500.000$!&/news [Викторина]: Ну что же, давайте начинать.&/news [Викторина]: Первый пример...&/news [Викторина]: ... '3 + 3 * 3'.&{pause}&/news [Викторина]: Стоп! На студию поступил верный ответ.&/news [Викторина]: Правильный ответ - '12'.&/news [Викторина]: Верный ответ нам дал гражданин с именем ...&{pause}&/news [Викторина]: Мы только начинаем разгоняться...&/news [Викторина]: ... '66 - 44 + 1'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Корректным ответом является - '23'.&/news [Викторина]: Первый правильный ответ мы получили от граждана ...&{pause}&/news [Викторина]: Следующий пример...&/news [Викторина]: ... '35 + 75'.&/news [Викторина]: И... У нас есть корректный ответ!&/news [Викторина]: И так, правильный ответ '110', и мы получили этот ответ от гражданина ...&{pause}&/news [Викторина]: Без лишних слов, следующий пример...&/news [Викторина]: ... '25 - 28 + 1'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Не ожидали отрицательных чисел в ответе? Правильный ответ - '-2'.&/news [Викторина]: Этот ответ нам подарил граждинин с именем ...&{pause}&/news [Викторина]: Давайте добавим разнообразия. Я загадаю пример при помощи...&/news [Викторина]: ...римских чисел. Ответ должен быть в виде римского числа!&/news [Викторина]: ... 'X - IV'.&{pause}&/news [Викторина]: Стоп! На студию поступил правильный ответ!&/news [Викторина]: Корректным ответом является - 'VI'.&/news [Викторина]: Самым быстрым был граждинин ...&{pause}&/news [Викторина]: Опять римские числа.&/news [Викторина]: ... 'XV - VIII'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: 'VII' - верный ответ.&/news [Викторина]: Этот ответ нам подарил гражданин штата -&{pause}&/news [Викторина]: И... Последний пример с римскими числами на сегодня.&/news [Викторина]: ... 'XII - III'.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Верный ответ - 'IX'. А первый ответчик - гражданин ...&{pause}&/news [Викторина]: И так, сейчас я озвучу победителя нашей викторины, вы готовы?&{pause}&/news [Викторина]: Просим победителя приехать к нам за наградой...&/news [Викторина]: На этом наша викторина окончена, спасибо всем вам за участие!/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_weather1', description = 'Прогноз погоды (утренний дождь)', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news Доброе утро, уважаемые радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news Сегодняшний день начался с пасмурной погоды и дождя.&/news Синоптики сообщают, что осадки продлятся до полудня, так что не забудьте взять зонт!&/news Ветер северо-западный, умеренный, но может усиливаться порывами до 15 м/c.&/news Температура воздуха +16°C, однако ощущается как +13°C.&/news Внимание водителям: дороги могут быть скользкими, соблюдайте дистанцию!&/news Ближе к обеду тучи начнут рассеиваться, а дождь прекратится.&/news А пока держитесь теплее и не забывайте наслаждаться свежестью после дождя!&/news На этом наш утренний прогноз погоды завершается.&/news С вами был {fraction_rank} - {my_ru_nick}.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '2', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_weather2', description = 'Прогноз погоды (дневной)', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news Добрый день, дорогие радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news Сейчас самое время узнать, какая погода ждёт нас днём.&/news Температура воздуха в данный момент составляет +22°C, солнечно, но возможна переменная облачность.&/news Ветер южный, слабый, около 5 м/с, комфортные условия для прогулок.&/news Осадков не ожидается, но к вечеру возможны лёгкие порывы ветра.&/news Если планировали провести день на свежем воздухе - отличная возможность!&/news На этом наш дневной прогноз завершается.&/news С вами был {fraction_rank} - {my_ru_nick}. До скорых встреч!&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_weather3', description = 'Прогноз погоды (вечерний торнадо)', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news Добрый вечер, дорогие радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news И в нашем вечернем эфире речь пойдёт о прогнозе погоды.&/news Сейчас я вам зачитаю, что говорят нам наши синоптики...&/news В 21:52 предполагается песчаная буря, которая продлится всего несколько минут.&/news В связи с этим просим вас остаться дома и плотно закрыть окна и двери.&/news Также в районе Паломино Крит замечено торнадо.&/news Призываем Вас избегать поездок в этот район Штата.&/news И уже в 22:10 нас ожидает спокойная, ночная погода.&/news Но не стоит так сильно радоваться, ближе к ночи чередование спокойной погоды и песчаной бури продолжится.&/news С чем это связано - неизвестно! Но мы попытаемся уведомить Вас об изменениях как можно скорее.&/news А на этом наш эфир подходит к концу.&/news С вами был {fraction_rank} - {my_ru_nick}.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_int1', description = 'Интервью (начало)', text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну.&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/news [Интервью]: Здравствуйте, уважаемые радиослушатели!&/news [Интервью]: У микрофона - {my_ru_nick}!&/news [Интервью]: Сегодня у нас в гостях особый гость на интервью...&/news [Интервью]: Возможно многие из вас даже знают его, и так, наш гость это ...", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
-					{cmd = 'live_int2', description = 'Интервью (конец)', text = "/news [Интервью]: И наш эфир к сожалению подходит к концу.&/news [Префикс]: С вами был Я - {my_ru_nick}.&/news [Интервью]: До свидания, штат! Не переключайтесь!&/news -°-°-°-°- Музыкальная заставка радиостанции {fraction_tag} -°-°-°-°-&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = '', enable = true, waiting = '6', bind = "{}", in_fastmenu = false},
+				judge = {
+					{cmd = "ud", description = "Показать удостоверение", text = "/do В кармане пиджака лежит удостоверение.&/me сунул{sex} руку в карман и достал{sex} удостоверение&/todo Ознакомьтесь*показав удостоверение человеку напротив&/do Обложка «Судейская коллегия штата {state}».&/do «J{get_YYYY} - <{my_ru_nick}> - Судья штата».", arg = "", enable = true, waiting = "2"},
 				},
-				fd = {
-					{cmd = 'siren', description = 'Вкл/выкл мигалок в т/с', text = '{switchCarSiren}', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
+				fbi = {
+					{cmd = "doc", description = "Запросить документы (FBI)", text = "Здравствуйте, я {fraction_rank} {fraction_tag}&/do Слева на груди спецжетон ФБР.&/me указывает пальцем на свой спецжетон на груди&Прошу предъявить документ, удостоверяющий вашу личность.&/n @{get_nick({id})}, введите /showpass {my_id} или /showbadge {my_id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "priton1", description = "Обнаружен притон", text = "/d ФБР - МЮ: В опасном районе найден притон с укропом!&/d ФБР - МЮ: Желающие присоединиться к рейду - в гараж ЛСПД&/d ФБР - МЮ: Возьмите с собой оружие, бронежилет, и обязательно маску!", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "priton2", description = "Прибытие на притон", text = "/d ФБР - МЮ: Мы прибыли на территорию притона с укропом! Я куратор спецоперации.&/d ФБР - МЮ: Оцепляйте территорию, и никого не впускайте на территорию притона с укропом.&/d ФБР - МЮ: Кусты укропа срезают только агенты, остальные защищают!", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "priton3", description = "Конец притона", text = "/d ФБР - МЮ: Спецоперация \"Притон\" окончена!&/d ФБР - МЮ: Всем спасибо за участие, можете быть свободны!&/d ФБР - МЮ: Не забудьте убрать ограждения с территории.", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "gwarn", description = "Выдать спецвыговор", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/gwarn {id} {arg}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "ungwarn", description = "Снять спецвыговор", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/ungwarn {id}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "dismiss", description = "Уволить госслужащего (1-4)", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/dismiss {id} {arg}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
 				},
-				lc = {
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь? Если нужна лицензия - скажите тип и срок', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'go', description = 'Позвать игрока за собой', text = 'Хорошо {get_ru_nick({id})}, следуйте за мной.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'gl', description = 'Выдача лицензии игроку', text = '/me взял{sex} со стола бланк на получение лицензии и заполнил{sex} его&/do Спустя некоторое время бланк на получение лицензии был заполнен.&/me распечатав лицензию передал{sex} её человеку напротив&/givelicense {id}&Вот ваша лицензия, всего Вам хорошего!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'prices', description = 'Ознакомить игрока с ценами', text = '/todo Сейчас я скажу вам цены на лицензии*доставая изпод стойки бланк с ценами&/do Бланк с ценами всех лицензий в руках.&/me подвинул{sex} бланк поближе к себе и начал{sex} читать цены&На автомобиль: 1 месяц - ${get_price_avto1}, 2 месяца - ${get_price_avto2}, 3 месяца - ${get_price_avto3}&На мото: 1 месяц - ${get_price_moto1}, 2 месяца - ${get_price_moto2}, 3 месяца - ${get_price_moto3}&На водный: 1 месяц - ${get_price_swim1}, 2 месяца - ${get_price_swim2}, 3 месяца - ${get_price_swim3}&На полёты: 1 месяц - ${get_price_fly1}&На оружие: 1 месяц - ${get_price_gun1}, 2 месяца - ${get_price_gun2}, 3 месяца - ${get_price_gun3}&На охоту: 1 месяц - ${get_price_hunt1}, 2 месяца - ${get_price_hunt2}, 3 месяца - ${get_price_hunt3}&На рыбалку: 1 месяц - ${get_price_fish1}, 2 месяца - ${get_price_fish2}, 3 месяца - ${get_price_fish3}&На клады: 1 месяц - ${get_price_klad1}, 2 месяца - ${get_price_klad2}, 3 месяца - ${get_price_klad3}&На такси: 1 месяц - ${get_price_taxi1}, 2 месяца - ${get_price_taxi2}, 3 месяца - ${get_price_taxi3}&На механика: 1 месяц - ${get_price_mexa1}, 2 месяца - ${get_price_mexa2}, 3 месяца - ${get_price_mexa3}&/todo Вот такие у нас цены*убирая бланк с ценами', arg = '', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'medka', description = 'Запросить медкарту для проверки', text = 'Чтобы получить эту лицензию, покажите мне вашу мед.карту&/n @{get_nick({id})}, введите команду /showmc {my_id} чтобы показать мне мед.карту', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'exp', description = 'Выгнать игрока из ЦЛ',  text = 'Вы больше не можете здесь находится, я выгоняю вас из ЦЛ!&/me схватив человека ведёт к выходу из ЦЛ и закрывает за ним дверь&/expel {id} Н.П.Ц.Л.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
+				ghetto = {},
+				police = {
+					{cmd = "cuff", description = "Надеть наручники", text = "/do Наручники на поясе.&/cuff {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "uncuff", description = "Снять наручники", text = "/do Ключи от наручников на поясе.&/me достаёт ключ от наручников с пояса&/uncuff {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "gtm", description = "Повести за собой", text = "/todo Следуйте за мной*указывая направление&/gotome {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ungtm", description = "Перестать вести за собой", text = "/todo Оставайтесь здесь*указывая на место рядом&/ungotome {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "t", description = "Достать тазер", text = "/taser", arg = "", enable = true, waiting = "2", bind = "[18,49]"},
+					{cmd = "fr", description = "Полный обыск", text = "/todo Стойте спокойно*надевая резиновые перчатки&/frisk {id}&/me прощупывает все карманы задержанного", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "take", description = "Изъять предметы у игрока (6+)", text = "/me готовит зип-пакет для изъятия предметов&/take {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "55", description = "Проведение 10-55", text = "/r {my_doklad_nick} на CONTROL. Провожу 10-55 в районе {get_area} ({get_square}), CODE 4.&/m Водитель {get_drived_car} внимание!&/m Говорит {fraction}! Снизьте скорость и прижмитесь к обочине.&/m После остановки заглушите двигатель, и не выходите из транспорта.&/m В случае неподчинения вы будете объявлены в розыск!", arg = "", enable = true, waiting = "2", bind = "[101]"},
+					{cmd = "66", description = "Проведение 10-66", text = "/r {my_doklad_nick} на CONTROL. Провожу 10-66 в районе {get_area} ({get_square}), CODE 3!&/m Водитель {get_drived_car} внимание!&/m Говорит {fraction}! Немедленно прижмитесь к обочине!&/m В случае неподчинения по вам будет открыт огонь!", arg = "", enable = true, waiting = "2", bind = "[102]"},
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "bk", description = "Запрос помощи с координатами", text = "/me достал{sex} свой КПК и отправил{sex} координаты в базу данных {fraction_tag}&/bk 10-20&/r {my_doklad_nick} на CONTROL. Срочно нужна помощь, отправил{sex} свои координаты!", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fara", description = "Оставить отпечаток на фаре", text = "/me коснулся левой фары {get_nearest_car}&/do Отпечаток успешно оставлен на левой фаре транспортного средства.", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "pas", description = "Запрос документов", text = "Здравствуйте, управление {fraction_tag}, я {fraction_rank} {my_ru_nick}&/do Слева на груди жетон полицейского, справа именная нашивка с именем.&/me достаёт своё удостоверение из кармана&/showbadge {id}&Прошу предъявить документ, удостоверяющий вашу личность.&/n @{get_nick({id})}, введите /showpass {my_id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ts", description = "Выписать штраф", text = "/do Планшет находится в кармане формы.&/writeticket {id} {arg}&/me вносит изменения в базу штрафов&/todo Оплатите штраф*убирая планшет обратно в карман", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "find", description = "Поиск игрока", text = "/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело гражданина N{id}&/me нажал{sex} на кнопку GPS-отслеживания местоположения гражданина&/find {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "vnsearch", description = "Проверить номер ближайшего т/с", text = "/me достаёт служебный КПК и открывает базу регистрации транспорта&/do На экране КПК открыта форма поиска по номерному знаку.&/me вводит номерной знак автомобиля и отправляет запрос в базу данных&/vnsearch {get_near_car_id}", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "prs", description = "Погоня за преступником", text = "/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело преступника N{id}&/me нажал{sex} на кнопку GPS-отслеживания местоположения гражданина&/pursuit {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "su", description = "Выдать розыск", text = "/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me вносит изменения в базу данных преступников&/su {id} {number} {arg}&/z {id}&/todo Отлично, преступник в розыске*убирая КПК", arg = "{id} {number} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fsu", description = "Запросить выдачу розыска", text = "/do Рация на тактическом поясе.&/me достал{sex} рацию с пояса, и связавшись с диспетчером, запросил{sex} объявление человека в розыск&/r {my_doklad_nick} на CONTROL.&/r Прошу обьявить в розыск {number} степени дело N{id}. Причина: {arg}", arg = "{id} {number} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "givefsu", description = "Выдача розыска по запросу", text = "/r 10-4, объявляю гражданина в розыск по запросу офицера {get_rp_nick({id})}!&/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me вносит изменения в базу данных преступников&/su {get_form_su} (по запросу офицера {get_rp_nick({id})})&/todo Отлично, розыск по запросу офицера {get_rp_nick({id})} выдан*убирая КПК", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unsu", description = "Понизить розыск", text = "/me достал{sex} свой КПК и открыл{sex} базу данных преступников&/me найдя дело N{id} вносит изменения в базу данных преступников&/unsu {id} {number} {arg}", arg = "{id} {number} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "clear", description = "Снять розыск", text = "/me достаёт свой КПК и открывает базу данных преступников&/me найдя дело N{id} вносит изменения в базу данных преступников&/clear {id}&/do Дело N{id} больше не находится в списке разыскиваемых преступников.", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "bot", description = "Изъять скрепки у игрока (взлом наручников)", text = "/me увидел{sex} что задержанный использует скрепки для взлома наручников&/bot {id}&/todo Вы что себе позволяете?!*изымая скрепки у {get_rp_nick({id})}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ss", description = "Кричалка", text = "/s Всем поднять руки вверх, работает {fraction_tag}!", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "frl", description = "Первичный обыск", text = "Сейчас я проверю у вас наличие оружия или других острых предметов, не двигайтесь.&/me прощупывает тело задержанного человека&/me прощупывает карманы задержанного человека", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "inc", description = "Затащить в транспорт", text = "/todo Наклоните голову*открывая заднюю дверь транспорта&/incar {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "pl", description = "Выбросить игрока из его транспорта", text = "/pull {id}&/do Задержанный на земле.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "mr", description = "Зачитать правило Миранды", text = "Вы имеете право хранить молчание.&Всё, что вы скажете, может и будет использовано против вас в суде.&Вы имеете право на 1 телефонный звонок, например для вызова частного адвоката.&Ваш адвокат может присутствовать при допросе.&Если вы не можете оплатить услуги адвоката, он будет предоставлен вам государством.&Вам ясны Ваши права?", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unmask", description = "Снять балаклаву с игрока", text = "/do На лице задержанного балаклава.&/unmask {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "arr", description = "Арестовать (в участке)", text = "/me включает свой бортовой компьютер и вводит код доступа сотрудника&/me заходит в раздел оформления протоколов задержаний и указывает данные&/do Протокол задержания заполнен.&/me вызывает по рации дежурный наряд участка и передаёт им задержанного человека&/arrest", arg = "", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "bribe", description = "Получение взятки от игрока", text = "/do Гражданин сейчас ведёт запись через аудио-видео устройства?&/n @{get_nick({id})}, отвечайте на РП, например /do Нет.&{pause}&/do Телефон в кармане.&/me достал{sex} телефон, открыл{sex} заметки, и что-то туда написал{sex}&/do В заметках телефона написан такой текст: {arg}&/todo Что скажете?*показав телефон преступнику возле себя&{pause}&/bribe {id} {arg} 1", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "rbomb", description = "Деактивировать бомбу", text = "/do На тактическом поясе прикреплён сапёрный набор.&/me снимает с пояса сапёрный набор и кладет его на землю, затем открывает его&/do Открытый сапёрный набор находится на земле.&/me достаёт из сапёрного набора пакет с жидким азотом и кладет его на землю&/me достаёт из сапёрного набора отвёртку&/do Отвертка в руках, а пакет с жидким азотом на земле.&/do На корпусе бомбы находится 2 болтика.&/me откручивает болтики с бомбы и убирает их вместе с отвёрткой в сторону&/me аккуратным движением руки вскрывает крышку бомбы&/me внимательно осматривает бомбу&/do Внутри бомбы видна детонирующая часть.&/me достаёт из сапёрного набора кусачки&/do Кусачки в руках.&/me аккуратным движением кусачек разрезает красный провод бомбы&/do Таймер остановился, тиканье со стороны бомбы не слышно.&/me берёт в руки охлаждающий пакет с жидким азотом и кладёт его на детонирующую часть бомбы&/removebomb&/do Бомба обезврежена.&/me убирает кусачки и отвёртку обратно в саперный набор и закрывает его", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "delo", description = "Расследование убийства", text = "/do Сотрудник прибыл на место убийства.&/todo Такс, что же здесь произошло*осматривая место убийства&/me осматривает и  изучает все улики&{pause}&/me достаёт из подсумка бланк для расследования и ручку&/me заполняет бланк расследования записывая все изученные улики&{pause}&/me записывает в бланк точную дату и время убийства&{pause}&/do Найдено орудие убийства.&/me записывает в бланк орудие убийства&{pause}&/do Бланк расследования убийства полностью заполнен.&/todo Отлично, расследование окончено*убирая бланк в карман", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "giveplate", description = "Выдача разрешений на номера", text = "/do Бланк и ручка в нагрудном кармане.&/me достаёт ручку и бланк из нагрудного кармана&/me заполняет бланк для выдачи разрешения на номерной знак&/do Бланк полностью заполнен.&/todo Вот ваше разрешение, берите*убирая ручку в нагрудный карман&/giveplate {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "agenda", description = "Выдача повестки игроку", text = "/do В папке с документами лежит ручка и пустой бланк с надписью Повестка.&/me достаёт из папки ручку с пустым бланком повестки&/me начинает заполнять все необходимые поля на бланке повестки&/do Все данные в повестке заполнены.&/me ставит на повестку штамп и печать {fraction_tag}&/do Готовый бланк повестки в руках.&/todo Не забудьте явиться в военкомат по указанному адресу в указанное время*передавая повестку&/agenda {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
 				},
 				ins = {
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь? Если нужна лицензия - скажите тип и срок', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'go', description = 'Позвать игрока за собой', text = 'Хорошо {get_ru_nick({id})}, следуйте за мной.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'ins', description = 'Предложить доп.услуги',  text = 'Я могу оформить "Семейный сертификат" или "Пенсионное страхование"&Что вам нужно? Страхование для депозита, сертификат для выплат&/insurance {id}&/me достаёт нужные бумаги для оформления и передаёт их человеку напротив', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'exp', description = 'Выгнать игрока из СТК',  text = 'Вы больше не можете здесь находится, я выгоняю вас из СТК!&/me схватив человека ведёт к выходу из СТК и закрывает за ним дверь&/expel {id} Н.П.С.К.', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь? Если нужна лицензия - скажите тип и срок", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "go", description = "Позвать игрока за собой", text = "Хорошо {get_ru_nick({id})}, следуйте за мной.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ins", description = "Предложить доп. услуги", text = "Я могу оформить \"Семейный сертификат\" или \"Пенсионное страхование\"&Что вам нужно? Страхование для депозита, сертификат для выплат&/insurance {id}&/me достаёт нужные бумаги для оформления и передаёт их человеку напротив", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "exp", description = "Выгнать игрока из СТК", text = "Вы больше не можете здесь находиться, я выгоняю вас из СТК!&/me схватив человека ведёт к выходу из СТК и закрывает за ним дверь&/expel {id} Н.П.С.К.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
 				},
-				gov = {		
-					{cmd = 'zd', description = 'Привествие игрока', text = 'Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'go', description = 'Позвать игрока за собой', text = 'Хорошо {get_ru_nick({id})}, следуйте за мной.', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'visit', description = 'Показать визитку адвоката',  text = '/me вытащил{sex} из нагрудного кармана визитку адвоката&/do На визитке написано: "{my_ru_nick}, адвокат штата".&/showvisit {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'freely', description = 'Предложить услуги адвоката',  text = '/do Папка с документами находится в левой руке.&/me открыв папку, вытащил{sex} из неё бланк для освобождения заключённого&/me достав из кармана ручку, заполнил{sex} документ и передал{sex} человеку напротив&/todo Впишите сюда свои данные и поставьте подпись снизу*передавая лист с ручкой&/free {id} 500000', arg = '{id}', enable = true, waiting = '2'},
-					{cmd = 'visa', description = 'Выдать рабочую визу для VC',  text = 'Стоимость услуги составляет 600 тысяч. Вы согласны?&Если да, то приступаем к оформлению&{pause}&/do Бланк для оформления визы находится в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда Ваши данные и поставьте подпись снизу*протягивая лист с ручкой&/givevisa {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'tsr', description = 'Оповещение ФИК про прибытие',  text = '/d [Пра-во] - [ФИК] Заезжаю на вашу територию для оказания адвокатских услуг!', arg = '', enable = true, waiting = '2'},
-					{cmd = 'car', description = 'Превратить личный т/c в сертификат', text = 'Перед тем, как начать, попрошу полностью опустошить багажник и снять весь тюнинг&А также убедиться, что пробег меньше либо равен 200 км&Если Вы все сделали, то можем приступать&{pause}&Окей, приступаем&/do Бланк для получения сертификата находится под в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда Ваши данные и поставьте подпись снизу*протягивая лист с ручкой&/givepass {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'wed', description = 'Заключение брака',  text = 'Добрый день, уважаемые новобрачные и гости!&Уважаемые невеста и жених!&Сегодня - самое прекрасное и незабываемое событие в вашей жизни.&Создание семьи - это начало доброго союза двух любящих сердец.&С этого дня вы пойдёте по жизни рука об руку, вместе переживая и радость счастливых дней, и огорчения.&Создавая семью, вы добровольно приняли на себя великий долг друг перед другом и перед будущим ваших детей.&Перед началом регистрации прошу вас ещё раз подтвердить, является ли ваше решение стать супругами, создать семью&{pause}&С вашего взаимного согласия, выраженного в присутствии свидетелей, ваш брак регистрируется.&Прошу вас в знак любви и преданности друг другу обменяться обручальными кольцами.&/wedding {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2'},
-					{cmd = 'pass', description = 'Исправить дату рождения в паспорте',  text = '/do Бланк для замены информации в паспорте находится в кармане.&/me засунув руку в карман, взял{sex} бланк, после чего протянул{sex} его человеку напротив&/todo Впишите сюда новую дату и поставьте подпись снизу*протягивая лист с ручкой&/givepass {id}', arg = '{id}', enable = true, waiting = '2'},	
-					{cmd = 'givesocial', description = 'Выдать соц.жильё новичку',  text = '/me взял{sex} документы на Социальное Жильё у {get_ru_nick({id})} для подписания&/do Документы в руках.&/me достал{sex} ручку из правого кармана пиджака, затем подписал{sex} документ&/do Документ на Социальное Жильё подписан.&/me передал{sex} подписанные документы на Соц.Жильё {get_ru_nick({id})}&/givesocial {id}', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
-					{cmd = 'frisk', description = 'Обыск (7+)', text = '/do Перчатки находятся в кармане.&/me взял{sex} перчатки с кармана и надел{sex} их&/do Перчатки одеты.&/me начал нащупывать человека напротив&/frisk {id}&/me полностью прощупав человека убрал{sex} перчатки обратно в карман', arg = '{id}', enable = false, waiting = '2' },
-					{cmd = 'gwarn', description = 'Выдать спец-выговор (8+)',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/gwarn {id} {arg}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = false, waiting = '2', bind = "{}"},
-					{cmd = 'ungwarn', description = 'Снять спец-выговор (8+)',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me открыв базу данных {fraction_tag} переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/ungwarn {id}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = false, waiting = '2', bind = "{}"},
-					{cmd = 'exp', description = 'Выгнать игрока из правительства',  text = 'Вы больше не можете здесь находится, я выгоняю вас из Мэрии!&/me схватив человека ведёт к выходу из мэрии и закрывает за ним дверь&/expel {id} Н.П.П.', arg = '{id}', enable = true, waiting = '2', in_fastmenu = true},
+				lc = {
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь? Если нужна лицензия - скажите тип и срок", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "go", description = "Позвать игрока за собой", text = "Хорошо {get_ru_nick({id})}, следуйте за мной.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "gl", description = "Выдача лицензии игроку", text = "/me взял{sex} со стола бланк на получение лицензии и заполнил{sex} его&/do Спустя некоторое время бланк на получение лицензии был заполнен.&/me распечатав лицензию передал{sex} её человеку напротив&/givelicense {id}&Вот ваша лицензия, всего Вам хорошего!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "prices", description = "Ознакомить игрока с ценами", text = "/todo Сейчас я скажу вам цены на лицензии*доставая из-под стойки бланк с ценами&/do Бланк с ценами всех лицензий в руках.&/me подвинул{sex} бланк поближе к себе и начал{sex} читать цены&На автомобиль: 1 месяц - {get_price_avto1}, 2 месяца - {get_price_avto2}, 3 месяца - {get_price_avto3}&На мото: 1 месяц - {get_price_moto1}, 2 месяца - {get_price_moto2}, 3 месяца - {get_price_moto3}&На водный: 1 месяц - {get_price_swim1}, 2 месяца - {get_price_swim2}, 3 месяца - {get_price_swim3}&На полёты: 1 месяц - {get_price_fly1}&На оружие: 1 месяц - {get_price_gun1}, 2 месяца - {get_price_gun2}, 3 месяца - {get_price_gun3}&На охоту: 1 месяц - {get_price_hunt1}, 2 месяца - {get_price_hunt2}, 3 месяца - {get_price_hunt3}&На рыбалку: 1 месяц - {get_price_fish1}, 2 месяца - {get_price_fish2}, 3 месяца - {get_price_fish3}&На клады: 1 месяц - {get_price_klad1}, 2 месяца - {get_price_klad2}, 3 месяца - {get_price_klad3}&На такси: 1 месяц - {get_price_taxi1}, 2 месяца - {get_price_taxi2}, 3 месяца - {get_price_taxi3}&На механика: 1 месяц - {get_price_mexa1}, 2 месяца - {get_price_mexa2}, 3 месяца - {get_price_mexa3}&/todo Вот такие у нас цены*убирая бланк с ценами", arg = "", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "medka", description = "Запросить медкарту для проверки", text = "Чтобы получить эту лицензию, покажите мне вашу медкарту&/n @{get_nick({id})}, введите команду /showmc {my_id}, чтобы показать мне медкарту", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "exp", description = "Выгнать игрока из ЦЛ", text = "Вы больше не можете здесь находиться, я выгоняю вас из ЦЛ!&/me схватив человека ведёт к выходу из ЦЛ и закрывает за ним дверь&/expel {id} Н.П.Ц.Л.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
 				},
-				judge = {		
-					{cmd = 'ud', description = 'Показать удостоверение', text = '/do В кармане пиджака лежит удостоверение.&/me сунул{sex} руку в карман и достал{sex} удостоверение&/todo Ознакомтесь*показав удостоверение человеку напротив&/do Обложка «Судейская коллегия штата {state}».&/do «J2025 - <{my_ru_nick}> - Судья штата {state}».', arg = '', enable = true, waiting = '2'},
+				fd = {
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
 				},
 				mafia = {
-					{cmd = 'tie', description = 'Связать жертву', text = '/do В кармане бронежилета лежит шпагат.&/me легким движением руки достал{sex} из кармана шпагат&/me обвязывает руки жертвы веревкой и стягивает её&/tie {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'untie', description = 'Развязать жертву', text = '/do На правом бедре закреплено тактическое крепление для ножа.&/me движением правой руки открепив нож, берёт его в руки&/do В правой руке держит нож.&/me подойдя к жертве со спины, отрезал{sex} верёвку&/untie {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'lead', description = 'Вести жертву за собой', text = '/me движением руки схватив за шкирку жертвы, ведёт его за собой&/lead {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'unlead', description = 'Прекратить вести жертву', text = '/me расслабив схватку, перестаёт контролировать жертву&/unlead {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'gag', description = 'Заткнуть рот жертве тряпкой', text = '/do На поясе закреплена сумка.&/me правой рукой отстегнув молнию, открывает сумку&/do Внутри сумки лежит тряпка.&/me подходя к жертве, попутно достал{sex} из сумки тряпку&/do Тряпка в руках в развёрнутом виде.&/me обеими руками завернув тряпку, запихнул{sex} в рот жертвы&/gag {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'ungag', description = 'Вытащить тряпку изо рта жертвы', text = '/me подойдя ближе к жертве, движением правой руки потянул{sex} за тряпку и забрал{sex} себе&/ungag {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'bag', description = 'Надеть пакет на голову жертвы', text = '/do В кармане куртки лежит мусорный пакет.&/me достал{sex} мусорный пакет из кармана, развернул{sex} его&/me надевает мусорный пакет на голову жертвы, не затягивая его&/bag {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'unbag', description = 'Снять пакет с головы жертвы', text = '/me легким движением руки схватив за пакет, потянул{sex} его вверх, тем самым стянув пакет с головы жертвы&/unbag {id}', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
-					{cmd = 'inс', description = 'Затолкать жертву в фургон', text = '/me открывает двери фургона&/me берет жертву под руки и заталкивает вперёд головой в фургон&/me закрывает двери и садится в фургон&/incar {id} 3', arg = '{id}', enable = true, waiting = '2', bind = '{}', in_fastmenu = true},
+					{cmd = "tie", description = "Связать жертву", text = "/me достаёт верёвку из кармана&/tie {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "untie", description = "Развязать жертву", text = "/me достаёт нож из крепления на бедре&/untie {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "lead", description = "Вести жертву за собой", text = "/todo Иди за мной*жестом указывая направление&/lead {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "unlead", description = "Прекратить вести жертву", text = "/todo Стой здесь*указывая на место рядом&/unlead {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "gag", description = "Заткнуть рот жертве тряпкой", text = "/me достаёт кляп из поясной сумки&/gag {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "ungag", description = "Вытащить тряпку изо рта жертвы", text = "/ungag {id}&/todo Говори*наклоняясь ближе к человеку", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "bag", description = "Надеть пакет на голову жертвы", text = "/me достаёт сложенный мешок из кармана и разворачивает его&/bag {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "unbag", description = "Снять пакет с головы жертвы", text = "/unbag {id}&/todo Смотри на меня*вставая напротив человека", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "inc", description = "Затолкать жертву в фургон", text = "/me открывает двери фургона&/incar {id} 3", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
 				},
-				ghetto = {}
+				army = {
+					{cmd = "pas", description = "Проверка документов (кпп)", text = "Здравствуйте, я {fraction_rank} {fraction_tag} - {my_doklad_nick}.&/do Удостоверение находится в левом кармане брюк.&/me достал{sex} удостоверение и раскрыл{sex} его перед человеком.&/do В удостоверении указано: {fraction} - {fraction_rank} {my_doklad_nick}.&Назовите причину прибытия на территорию нашей базы.&И предоставьте мне свои документы для проверки!", arg = "", enable = true, waiting = "2", in_fastmenu = true},
+					{cmd = "agenda", description = "Выдача повестки игроку", text = "/do В папке с документами лежит ручка и пустой бланк с надписью Повестка.&/me достаёт из папки ручку с пустым бланком повестки&/me начинает заполнять все необходимые поля на бланке повестки&/do Все данные в повестке заполнены.&/me ставит на повестку штамп и печать {fraction_tag}&/do Готовый бланк повестки в руках.&/todo Не забудьте явиться в военкомат по указанному адресу в указанное время*передавая повестку&/agenda {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+				},
+				smi = {
+					{cmd = "ads", description = "Открыть список объявлений", text = "/newsredak", arg = "", enable = true, waiting = "2", bind = "[18,49]"},
+					{cmd = "zd", description = "Приветствие игрока", text = "Здравствуйте, я {my_ru_nick} - {fraction_rank} {fraction_tag}&Чем я могу Вам помочь?", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "go", description = "Позвать игрока за собой", text = "Хорошо {get_ru_nick({id})}, следуйте за мной.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "expel", description = "Выгнать игрока из здания", text = "Вы больше не можете здесь находиться, я выгоняю вас из здания!&/me схватив человека ведёт к выходу из здания и закрывает за ним дверь&/expel {id} Н.П.Р.", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "live_sobes", description = "Собеседование", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news [Собеседование]: Доброго времени суток, уважаемые граждане Штата!&/news [Собеседование]: С Вами - Я, {fraction_rank} - {my_ru_nick}.&/news [Собеседование]: Давно мечтали изменить свою жизнь в лучшую сторону?&/news [Собеседование]: Поставить новые и незапланированные цели?&/news [Собеседование]: Спешу Вас обрадовать! Ведь именно сейчас ...&/news [Собеседование]: ... проходит собеседование в Радиоцентр {fraction_tag}!&/news [Собеседование]: Что нужно иметь для прохождения собеседования?&/news [Собеседование]: Критерии очень просты, при себе необходимо иметь: ...&/news [Собеседование]: ... Паспорт, медкарту с отметкой Полностью здоров&/news [Собеседование]: Ведь именно у нас: Доброе и отзывчивое начальство ...&/news [Собеседование]: ... достойный карьерный рост и высокие зарплаты!&/news [Собеседование]: Заинтересовавшихся пройти собеседование ожидаем в ...&/news [Собеседование]: ... холле главного офиса {fraction_tag}.&/news [Собеседование]: А на этом наш эфир подходит к концу!&/news [Собеседование]: С Вами был - Я, {my_ru_nick}. До скорых встреч!&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_mp1", description = "Викторина \"Столицы\"", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну! Просьба не перебивать.&/news •°•°•°•° Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news [Викторина]: Добрый день, уважаемые радиослушатели!&/news [Викторина]: У микрофона - {my_ru_nick}!&/news [Викторина]: Сегодня мы проведём - Столицы.&/news [Викторина]: Суть викторины такова: Я говорю вам страну, А вы мне её столицу.&/news [Викторина]: Ответы присылать на номер студии, его вы можете найти...&/news [Викторина]: ...в своём телефоне, в разделе: Контакты.&/news [Викторина]: Призовой фонд сегодня составляет целый 1 миллион долларов!&/news [Викторина]: Ну что же, давайте начинать.&/news [Викторина]: Открывает сегодняшний марафон стран поистине прекрасное государство.&/news [Викторина]: Страна, которая подарила миру необычную поп-культуру. И это...&/news [Викторина]: ...Республика Корея. Или как её называют еще - Южная Корея.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Правильный ответ - Сеул...&/news [Викторина]: ...густонаселённый город с миллионом развлечений на любой вкус.&/news [Викторина]: Первый правильный ответ мы получили от гражданина...&{pause}&/news [Викторина]: Продолжаем. Следующее Государство известно во всём мире как страна футбола...&/news [Викторина]: ...и самбы - Бразилия.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Как бы абсурдно это ни звучало, столица страны Бразилия - Бразилиа.&/news [Викторина]: Ответов было много... Но самым быстрым оказался гражданин...&{pause}&/news [Викторина]: Большую часть следующего государства занимают труднопроходимые джунгли...&/news [Викторина]: Я говорю о Вьетнаме.&{pause}&/news [Викторина]: На студию поступил правильный ответ!&/news [Викторина]: Столицей Вьетнама является город Ханой.&/news [Викторина]: Правильный ответ нам дал гражданин...&{pause}&/news [Викторина]: Вы, уважаемый радиослушатель, и правда не прогуливали географию в школе.&/news [Викторина]: Именно в этой стране находится действующий вулкан 'Кракатау'.&/news [Викторина]: ...Индонезия.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: И... Правильный ответ... Джакарта.&/news [Викторина]: Город контрастов, в котором переплелись разные языки и культуры...&/news [Викторина]: ...богатство и бедность.&/news [Викторина]: Уверен с этим городом знаком наш слушатель под именем...&{pause}&/news [Викторина]: Ведь именно он и дал правильный ответ!&/news [Викторина]: Густые леса, скалистые острова, горнолыжные курорты. Это всё про...&/news [Викторина]: ...страну - Финляндия.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Правильным ответом является - Хельсинки! И этот ответ дал житель штата с именем...&{pause}&/news [Викторина]: Больше всего об этой стране знают лыжники и сноубордисты...&/news [Викторина]: ...Австрия.&/news [Викторина]: На студию поступил правильный ответ!&/news [Викторина]: Любой разговор об Австрии всегда сводится к ее столице, и неспроста.&/news [Викторина]: Ведь 'Вена' - крупнейший культурно-исторический центр Европы.&/news [Викторина]: Первым правильный ответ в студию прислал гражданин с именем...&{pause}&/news [Викторина]: Итак, сейчас я озвучу победителя нашей викторины, вы готовы?&{pause}&/news [Викторина]: Просим победителя приехать к нам за наградой...&/news [Викторина]: На этом наша викторина окончена, спасибо всем вам за участие!&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_mp2", description = "Викторина \"Математика\"", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news [Викторина]: Добрый день, уважаемые радиослушатели!&/news [Викторина]: У микрофона - {my_ru_nick}!&/news [Викторина]: Сегодня мы проведём викторину - Математика.&/news [Викторина]: Суть викторины: Я говорю вам примеры, а вы мне ответы на них.&/news [Викторина]: В примерах могут использоваться такие операторы, как...&/news [Викторина]: ...сложение +, умножение *, вычитание -, деление /.&/news [Викторина]: Ответы присылать на номер студии, его вы можете найти...&/news [Викторина]: ...в своём телефоне, в разделе: Контакты.&/news [Викторина]: Призовой фонд сегодня составляет аж целых 500.000!&/news [Викторина]: Ну что же, давайте начинать.&/news [Викторина]: Первый пример...&/news [Викторина]: ... '3 + 3 * 3'.&{pause}&/news [Викторина]: Стоп! На студию поступил верный ответ.&/news [Викторина]: Правильный ответ - '12'.&/news [Викторина]: Верный ответ нам дал гражданин с именем ...&{pause}&/news [Викторина]: Мы только начинаем разгоняться...&/news [Викторина]: ... '66 - 44 + 1'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Корректным ответом является - '23'.&/news [Викторина]: Первый правильный ответ мы получили от гражданина ...&{pause}&/news [Викторина]: Следующий пример...&/news [Викторина]: ... '35 + 75'.&/news [Викторина]: И... У нас есть корректный ответ!&/news [Викторина]: Итак, правильный ответ '110', и мы получили этот ответ от гражданина ...&{pause}&/news [Викторина]: Без лишних слов, следующий пример...&/news [Викторина]: ... '25 - 28 + 1'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: Не ожидали отрицательных чисел в ответе? Правильный ответ - '-2'.&/news [Викторина]: Этот ответ нам подарил гражданин с именем ...&{pause}&/news [Викторина]: Давайте добавим разнообразия. Я загадаю пример при помощи...&/news [Викторина]: ...римских чисел. Ответ должен быть в виде римского числа!&/news [Викторина]: ... 'X - IV'.&{pause}&/news [Викторина]: Стоп! На студию поступил правильный ответ!&/news [Викторина]: Корректным ответом является - 'VI'.&/news [Викторина]: Самым быстрым был гражданин ...&{pause}&/news [Викторина]: Опять римские числа.&/news [Викторина]: ... 'XV - VIII'.&{pause}&/news [Викторина]: Стоп!&/news [Викторина]: 'VII' - верный ответ.&/news [Викторина]: Этот ответ нам подарил гражданин штата -&{pause}&/news [Викторина]: И... Последний пример с римскими числами на сегодня.&/news [Викторина]: ... 'XII - III'.&{pause}&/news [Викторина]: Стоп! Наша студия получила правильный ответ.&/news [Викторина]: Верный ответ - 'IX'. А первый ответчик - гражданин ...&{pause}&/news [Викторина]: Итак, сейчас я озвучу победителя нашей викторины, вы готовы?&{pause}&/news [Викторина]: Просим победителя приехать к нам за наградой...&/news [Викторина]: На этом наша викторина окончена, спасибо всем вам за участие!&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_weather1", description = "Прогноз погоды (утренний дождь)", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news Доброе утро, уважаемые радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news Сегодняшний день начался с пасмурной погоды и дождя.&/news Синоптики сообщают, что осадки продлятся до полудня, так что не забудьте взять зонт!&/news Ветер северо-западный, умеренный, но может усиливаться порывами до 15 м/c.&/news Температура воздуха +16°C, однако ощущается как +13°C.&/news Внимание водителям: дороги могут быть скользкими, соблюдайте дистанцию!&/news Ближе к обеду тучи начнут рассеиваться, а дождь прекратится.&/news А пока держитесь теплее и не забывайте наслаждаться свежестью после дождя!&/news На этом наш утренний прогноз погоды завершается.&/news С вами был {fraction_rank} - {my_ru_nick}.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "live_weather2", description = "Прогноз погоды (дневной)", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news Добрый день, дорогие радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news Сейчас самое время узнать, какая погода ждёт нас днём.&/news Температура воздуха в данный момент составляет +22°C, солнечно, но возможна переменная облачность.&/news Ветер южный, слабый, около 5 м/с, комфортные условия для прогулок.&/news Осадков не ожидается, но к вечеру возможны лёгкие порывы ветра.&/news Если планировали провести день на свежем воздухе - отличная возможность!&/news На этом наш дневной прогноз завершается.&/news С вами был {fraction_rank} - {my_ru_nick}. До скорых встреч!&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_weather3", description = "Прогноз погоды (вечерний торнадо)", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю новостную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news Добрый вечер, дорогие радиослушатели!&/news У микрофона {fraction_rank} - {my_ru_nick}.&/news И в нашем вечернем эфире речь пойдёт о прогнозе погоды.&/news Сейчас я вам зачитаю, что говорят нам наши синоптики...&/news В 21:52 предполагается песчаная буря, которая продлится всего несколько минут.&/news В связи с этим просим вас остаться дома и плотно закрыть окна и двери.&/news Также в районе Паломино Крит замечено торнадо.&/news Призываем Вас избегать поездок в этот район Штата.&/news И уже в 22:10 нас ожидает спокойная, ночная погода.&/news Но не стоит так сильно радоваться, ближе к ночи чередование спокойной погоды и песчаной бури продолжится.&/news С чем это связано - неизвестно! Но мы попытаемся уведомить Вас об изменениях как можно скорее.&/news А на этом наш эфир подходит к концу.&/news С вами был {fraction_rank} - {my_ru_nick}.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю новостную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_int1", description = "Интервью (начало)", text = "/me нажимает на необходимые кнопки в аппаратуре, тем самым включает ее&/do Аппаратура включена и работает исправно.&/me проверяет на исправность аппаратуру и микрофон&/me берет наушники со столика и надевает их на свою голову&/todo Раз, раз, раз*стуча по микрофону.&/do Микрофон исправен и готов к работе.&/d [{fraction_tag}] - [СМИ]: Занимаю эфирную волну.&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/news [Интервью]: Здравствуйте, уважаемые радиослушатели!&/news [Интервью]: У микрофона - {my_ru_nick}!&/news [Интервью]: Сегодня у нас в гостях особый гость на интервью...&/news [Интервью]: Возможно многие из вас даже знают его, итак, наш гость это ...", arg = "", enable = true, waiting = "6", bind = "{}"},
+					{cmd = "live_int2", description = "Интервью (конец)", text = "/news [Интервью]: И наш эфир к сожалению подходит к концу.&/news [Префикс]: С вами был Я - {my_ru_nick}.&/news [Интервью]: До свидания, штат! Не переключайтесь!&/news •°•°•°•°• Музыкальная заставка радиостанции {fraction_tag} •°•°•°•°•&/d [{fraction_tag}] - [СМИ]: Освобождаю эфирную волну!&/me нажимает на необходимые клавиши и выходит из эфира, после чего отключает микрофон&/do Эфир окончен и микрофон отключен.&/me снимает с головы наушники и кладет их на место", arg = "", enable = true, waiting = "6", bind = "{}"},
+				},
 			},
 			commands_manage = {
 				my = {},
 				goss = {
-					{cmd = 'inv', description = 'Принятие игрока в организацию', text = '/do В кармане есть связка с ключами от раздевалки.&/me достаёт из кармана один ключ из связки ключей от раздевалки&/todo Возьмите, это ключ от нашей раздевалки*передавая ключ человеку напротив&/invite {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true  },
-					{cmd = 'sr', description = 'Продажа ранга (частные)', text = '/me достаёт документы на подпись и передаёт их человеку напротив&{sellrank({id})}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true },
-					{cmd = 'rp', description = 'Выдача сотруднику /fractionrp', text = '/fractionrp {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'gr', description = 'Повышение/понижение cотрудника', text = '{show_rank_menu}&/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит с базы данных и убирает телефон обратно в карман&/giverank {id} {get_rank}&/r Сотрудник {get_ru_nick({id})} получил новую должность!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'vize', description = 'Управление Vice City визой сотрудника', text = '/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит с базы данных и убирает телефон обратно в карман&{lmenu_vc_vize}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'cjob', description = 'Посмотреть успешность сотрудника', text = '/checkjobprogress {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},	
-					{cmd = 'fmutes', description = 'Выдать мут сотруднику (10 min)', text = '/fmutes {id} Н.У.&/r Сотрудник {get_ru_nick({id})} лишился права использовать рацию на 10 минут!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true },
-					{cmd = 'funmute', description = 'Снять мут сотруднику', text = '/funmute {id}&/r Сотрудник {get_ru_nick({id})} теперь может пользоваться рацией!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'vig', description = 'Выдача выговора cотруднику', text = '/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит с базы данных и убирает телефон обратно в карман&/fwarn {id} {arg}&/r Сотруднику {get_ru_nick({id})} выдан выговор! Причина: {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unvig', description = 'Снятие выговора cотруднику', text = '/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит с базы данных и убирает телефон обратно в карман&/unfwarn {id}&/r Сотруднику {get_ru_nick({id})} был снят выговор!', arg = '{id}', enable = true, waiting = '2', bind = "{}", in_fastmenu = true},
-					{cmd = 'unv', description = 'Увольнение игрока из фракции', text = '/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит с базы данных и убирает свой телефон обратно в карман&/uninvite {id} {arg}&/r Сотрудник {get_ru_nick({id})} был уволен по причине: {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'point', description = 'Установить метку для сотрудников', text = '/r Срочно выдвигайтесь ко мне, отправляю вам координаты...&/point', arg = '', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'govka', description = 'Собеседование по госс.волне', text = '/d [{fraction_tag}] - [Всем]: Занимаю государственную волну, просьба не перебивать!&/gov [{fraction_tag}]: Доброго времени суток, уважаемые жители нашего штата!&/gov [{fraction_tag}]: Сейчас проходит собеседование в организацию {fraction}&/gov [{fraction_tag}]: Для вступления вам нужно иметь документы и приехать к нам в холл.&/d [{fraction_tag}] - [Всем]: Освобождаю  государственную волну, спасибо что не перебивали.', arg = '', enable = true, waiting = '2', bind = "{}"},
+					{cmd = "inv", description = "Принятие игрока в организацию", text = "/do В кармане есть связка с ключами от раздевалки.&/me достаёт из кармана один ключ из связки ключей от раздевалки&/todo Возьмите, это ключ от нашей раздевалки*передавая ключ человеку напротив&/invite {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "sr", description = "Продажа ранга (частные)", text = "{sellrank({id})}&/me достаёт документы на подпись и передаёт их человеку напротив&", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "rp", description = "Выдача сотруднику /fractionrp", text = "/fractionrp {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "gr", description = "Повышение/понижение сотрудника", text = "{show_rank_menu}&/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит из базы данных и убирает телефон обратно в карман&/giverank {id} {get_rank}&/r Сотрудник {get_ru_nick({id})} получил новую должность!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "vize", description = "Управление Vice City визой сотрудника", text = "/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит из базы данных и убирает телефон обратно в карман&{lmenu_vc_vize}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "cjob", description = "Посмотреть успешность сотрудника", text = "/checkjobprogress {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "fmutes", description = "Выдать мут сотруднику (10 min)", text = "/fmutes {id} Н.У.&/r Сотрудник {get_ru_nick({id})} лишился права использовать рацию на 10 минут!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "funmute", description = "Снять мут сотруднику", text = "/funmute {id}&/r Сотрудник {get_ru_nick({id})} теперь может пользоваться рацией!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "vig", description = "Выдача выговора сотруднику", text = "/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит из базы данных и убирает телефон обратно в карман&/fwarn {id} {arg}&/r Сотруднику {get_ru_nick({id})} выдан выговор! Причина: {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unvig", description = "Снятие выговора сотруднику", text = "/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит из базы данных и убирает телефон обратно в карман&/unfwarn {id}&/r Сотруднику {get_ru_nick({id})} был снят выговор!", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "unv", description = "Увольнение игрока из фракции", text = "/me достаёт из кармана свой телефон и заходит в базу данных {fraction_tag}&/me изменяет информацию о сотруднике {get_ru_nick({id})} в базе данных {fraction_tag}&/me выходит из базы данных и убирает свой телефон обратно в карман&/uninvite {id} {arg}&/r Сотрудник {get_ru_nick({id})} был уволен по причине: {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "point", description = "Установить метку для сотрудников", text = "/r Срочно выдвигайтесь ко мне, отправляю вам координаты...&/point", arg = "", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "govka", description = "Собеседование по госволне", text = "/d [{fraction_tag}] - [Всем]: Занимаю государственную волну, просьба не перебивать!&/gov [{fraction_tag}]: Доброго времени суток, уважаемые жители нашего штата!&/gov [{fraction_tag}]: Сейчас проходит собеседование в организацию {fraction}&/gov [{fraction_tag}]: Для вступления вам нужно иметь документы и приехать к нам в холл.&/d [{fraction_tag}] - [Всем]: Освобождаю  государственную волну, спасибо, что не перебивали.", arg = "", enable = true, waiting = "2", bind = "{}"},
 				},
 				goss_fbi = {
-					{cmd = 'demoute', description = 'Уволить госслужащего', text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me заходит в базу данных {fraction_tag} и переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/demoute {id} {number} {arg}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {number} {arg}', enable = false, waiting = '2', bind = "{}"},
+					{cmd = "demoute", description = "Уволить госслужащего", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me заходит в базу данных {fraction_tag} и переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/demoute {id} {arg}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = false, waiting = "2", bind = "{}"},
 				},
 				goss_prison = {
-					{cmd = 'unpunish', description = 'Выпуск заключенных из ФИК', text = '/me лёгкими движениями рук берёт дело заключённого с полки, кладёт его на стол&/do На столе лежит ручка и печать.&/me лёгким движением правой руки берёт ручку, заполняет поле в деле заключённого&/me лёгкими движениями рук кладёт ручку на стол, берёт печать и ставит её в деле&/me лёгкими движениями рук ставит печать на стол, после чего закрывает дело&Ваш срок укорочен, возвращайтесь в камеру и ожидайте ...&... транспортировки до ближайшего населённого пункта.&/unpunish {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2'},
-					{cmd = 'rjailreklama', description = 'Реклама УДО', text = '/rjail Доброго времени суток заключенные.&/rjail В данный момент Вы можете покинуть тюрьму досрочно, через кабинет начальства тюрьмы.&/rjail Обратите внимание, УДО (условно дорочное освобожение) платное!&/rjail Спасибо за внимание.', arg = '', enable = true, waiting = '2'}
+					{cmd = "unpunish", description = "Выпуск заключенных из ТСР", text = "/me лёгкими движениями рук берёт дело заключённого с полки, кладёт его на стол&/do На столе лежит ручка и печать.&/me лёгким движением правой руки берёт ручку, заполняет поле в деле заключённого&/me лёгкими движениями рук кладёт ручку на стол, берёт печать и ставит её в деле&/me лёгкими движениями рук ставит печать на стол, после чего закрывает дело&Ваш срок укорочен, возвращайтесь в камеру и ожидайте ...&... транспортировки до ближайшего населённого пункта.&/unpunish {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2"},
+					{cmd = "rj", description = "Реклама УДО", text = "/rjail Доброго времени суток заключенные.&/rjail В данный момент Вы можете покинуть тюрьму досрочно, через кабинет начальства тюрьмы.&/rjail Обратите внимание, УДО (условно досрочное освобождение) платное!&/rjail Спасибо за внимание.", arg = "", enable = true, waiting = "2"},
 				},
 				goss_gov = {
-					{cmd = 'lic', description = 'Выдать лицензию адвоката', text = '/do Бланк для выдачи лицензии находится под столом.&/me засунув руку под стол, взял{sex} бланк, после чего заполнил{sex} его нужной информацией&/todo Впишите сюда Ваши данные и поставьте подпись снизу*передавая бланк и ручку&/givelicadvokat {id}', arg = '{id}', enable = true, waiting = '2', },
-					{cmd = 'demoute', description = 'Уволить госслужащего',  text = '/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me заходит в базу данных {fraction_tag} и переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/demoute {id} {arg}&/me выходит с базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель', arg = '{id} {arg}', enable = false, waiting = '2', bind = "{}"},
+					{cmd = "lic", description = "Выдать лицензию адвоката", text = "/do Бланк для выдачи лицензии находится под столом.&/me засунув руку под стол, взял{sex} бланк, после чего заполнил{sex} его нужной информацией&/todo Впишите сюда Ваши данные и поставьте подпись снизу*передавая бланк и ручку&/givelicadvokat {id}", arg = "{id}", enable = true, waiting = "2"},
+					{cmd = "demoute", description = "Уволить госслужащего", text = "/do КПК находится на поясном держателе.&/me берёт в руки свой КПК и включает его&/me заходит в базу данных {fraction_tag} и переходит в раздел управление сотрудниками других организаций&/me открывает дело нужного сотрудника и вносит в него изменения&/do Изменения успешно сохранены.&/demoute {id} {arg}&/me выходит из базы данных {fraction_tag} и выключив КПК убирает его на поясной держатель", arg = "{id} {arg}", enable = false, waiting = "2", bind = "{}"},
 				},
 				mafia = {
-					{cmd = 'inv', description = 'Принятие игрока в мафию', text = '/do В кармане есть связка с ключами от раздевалки.&/me достаёт из кармана один ключ из связки ключей от раздевалки&/todo Возьмите, это ключ от нашей раздевалки*передавая ключ человеку напротив&/invite {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'rp', description = 'Выдача /fractionrp', text = '/fractionrp {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'gr', description = 'Повышение/понижение cотрудника', text = '{show_rank_menu}&/todo Вот тебе новая форма!*протягивая форму человеку напротив &/giverank {id} {get_rank}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'fmutes', description = 'Выдать мут (10 min)', text = '/fmutes {id} Подумай о своём поведении', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'funmute', description = 'Снять мут', text = '/funmute {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'vig', description = 'Выдача выговора', text = '/f {get_ru_nick({id})}, ты провинился(-лась) в {arg}!&/fwarn {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unvig', description = 'Снятие выговора', text = '/f {get_ru_nick({id})}, ты прощён(-а)!&/unfwarn {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unv', description = 'Увольнение игрока', text = '/me забирает организационную форму у человека&/uninvite {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'point', description = 'Установить метку для сотрудников', text = '/f Срочно выдвигайтесь ко мне, отправляю вам координаты...&/point', arg = '', enable = true, waiting = '2', bind = "{}"},
+					{cmd = "inv", description = "Принятие игрока в мафию", text = "/do В кармане есть связка с ключами от раздевалки.&/me достаёт из кармана один ключ из связки ключей от раздевалки&/todo Возьмите, это ключ от нашей раздевалки*передавая ключ человеку напротив&/invite {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "sr", description = "Продажа ранга (частные)", text = "{sellrank({id})}&/me достаёт документы на подпись и передаёт их человеку напротив&", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "rp", description = "Выдача /fractionrp", text = "/fractionrp {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "gr", description = "Повышение/понижение сотрудника", text = "{show_rank_menu}&/todo Вот тебе новая форма!*протягивая форму человеку напротив &/giverank {id} {get_rank}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fmutes", description = "Выдать мут (10 min)", text = "/fmutes {id} Подумай о своём поведении", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "funmute", description = "Снять мут", text = "/funmute {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "vig", description = "Выдача выговора", text = "/f {get_ru_nick({id})}, ты провинился(-лась) в {arg}!&/fwarn {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unvig", description = "Снятие выговора", text = "/f {get_ru_nick({id})}, ты прощён(-а)!&/unfwarn {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unv", description = "Увольнение игрока", text = "/me забирает организационную форму у человека&/uninvite {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "point", description = "Установить метку для сотрудников", text = "/f Срочно выдвигайтесь ко мне, отправляю вам координаты...&/point", arg = "", enable = true, waiting = "2", bind = "{}"},
 				},
 				ghetto = {
-					{cmd = 'inv', description = 'Инвайт', text = '/todo Бери, это теперь твоя*протягивая бандану человеку напротив.&/invite {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'rp', description = 'Квест РП', text = '/fractionrp {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'gr', description = 'Сменить ранг', text = '{show_rank_menu}&/todo Вот тебе новая форма!*протягивая форму человеку напротив &/giverank {id} {get_rank}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'fmutes', description = 'Выдать мут (10м)', text = '/fmutes {id} Подумай о своём поведении', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'funmute', description = 'Снять мут', text = '/funmute {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'vig', description = 'Дать выговор', text = '/f {get_ru_nick({id})}, ты провинился(-лась) в {arg}!&/fwarn {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unvig', description = 'Снять выговор', text = '/f {get_ru_nick({id})}, ты прощён(-а)!&/unfwarn {id}', arg = '{id}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'unv', description = 'Уволить', text = '/r Аривидерчи, {get_ru_nick({id})}&/uninvite {id} {arg}', arg = '{id} {arg}', enable = true, waiting = '2', bind = "{}"},
-					{cmd = 'point', description = 'Установить метку', text = '/f Фастом все ко мне!&/point', arg = '', enable = true, waiting = '2', bind = "{}"},
+					{cmd = "inv", description = "Инвайт", text = "/todo Бери, это теперь твоя*протягивая бандану человеку напротив.&/invite {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "sr", description = "Продажа ранга (частные)", text = "{sellrank({id})}&/me достаёт документы на подпись и передаёт их человеку напротив&", arg = "{id}", enable = true, waiting = "2", bind = "{}", in_fastmenu = true},
+					{cmd = "rp", description = "Квест РП", text = "/fractionrp {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "gr", description = "Сменить ранг", text = "{show_rank_menu}&/todo Вот тебе новая форма!*протягивая форму человеку напротив &/giverank {id} {get_rank}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "fmutes", description = "Выдать мут (10м)", text = "/fmutes {id} Подумай о своём поведении", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "funmute", description = "Снять мут", text = "/funmute {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "vig", description = "Дать выговор", text = "/f {get_ru_nick({id})}, ты провинился(-лась) в {arg}!&/fwarn {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unvig", description = "Снять выговор", text = "/f {get_ru_nick({id})}, ты прощён(-а)!&/unfwarn {id}", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "unv", description = "Уволить", text = "/r Аривидерчи, {get_ru_nick({id})}&/uninvite {id} {arg}", arg = "{id} {arg}", enable = true, waiting = "2", bind = "{}"},
+					{cmd = "point", description = "Установить метку", text = "/f Фастом все ко мне!&/point", arg = "", enable = true, waiting = "2", bind = "{}"},
 				}
 			}
 		}
@@ -1371,35 +1436,50 @@ local modules = {
 		name = 'Кастомные команды',
 		path = config_dir .. "/Custom Commands.json",
 		data = {
-			{ key = 'edgo',     cmd = 'edgo',     description = 'Система пробива личности по ЭБГО', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'pnv',      cmd = 'pnv',      description = 'Надеть/снять очки ночного видения', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'irv',      cmd = 'irv',      description = 'Надеть/снять инфракрасные очки', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'cruise',   cmd = 'cruise',   description = 'Адаптивный круиз-контроль', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'frp',      cmd = 'frp',      description = 'Выдать /fractionrp в радиусе', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'dep',      cmd = 'dep',      description = 'Рация департамента', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'sob',      cmd = 'sob',      description = 'Проведение собеседования', arg = '{id}', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'post',     cmd = 'post',     description = 'Меню системы постов', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'zeks',     cmd = 'zeks',     description = 'Меню списка заключенных', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'pum',      cmd = 'pum',      description = 'Меню умного повышения срока', arg = '{id}', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'wanteds',  cmd = 'wanteds',  description = 'Меню общего списка /wanted', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'patrool',  cmd = 'patrool',  description = 'Меню патрулирования', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'sum',      cmd = 'sum',      description = 'Меню умной выдачи розыска', arg = '{id}', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'tsm',      cmd = 'tsm',      description = 'Меню умной выдачи штрафов', arg = '{id}', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'afind',    cmd = 'afind',    description = 'Авто-поиск игрока по GPS', arg = '{id}', text = '/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело гражданина N{id}&/me нажал{sex} на кнопку GPS отслеживания местоположения гражданина&', waiting = '2', enable = true, editable = true, bind = "{}"},
-			{ key = 'forensic', cmd = 'forensic', description = 'Меню криминалистических экспертиз', arg = '', text = '', enable = true, editable = true, bind = "{}"},
-			{ key = 'helper',   cmd = 'helper',   description = 'Открыть меню хелпера', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'binder',   cmd = 'binder',   description = 'Открыть биндер команд', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'hm',       cmd = 'hm',       description = 'Быстрые RP команды (/hm ID)', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'stop',     cmd = 'stop',     description = 'Остановить отыгровку любой RP команды', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'fixsize',  cmd = 'fixsize',  description = 'Сбросить размер интерфейса хелпера', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'debug',    cmd = 'debug',    description = 'Отслеживание серверных данных', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'members',  cmd = 'members',  description = 'Кастомный /members', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'leaders',  cmd = 'leaders',  description = 'Кастомный список лидеров', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'zams',     cmd = 'zams',     description = 'Кастомный список заместителей', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'wanted',   cmd = 'wanted',   description = 'Алиас для /wanteds', arg = '{arg}', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'lm',       cmd = 'lm',       description = 'Лидерское фастменю (9/10 ранг)', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'spcar',    cmd = 'spcar',    description = 'Заспавнить транспорт организации', arg = '', text = '', enable = true, editable = false, bind = "{}"},
-			{ key = 'fcleaner', cmd = 'fcleaner', description = 'Уволить неактивных членов организации', arg = '{number}', text = '', enable = true, editable = false, bind = "{}"},
+			{ key = 'edgo',       cmd = 'edgo',       description = 'Система пробива личности по ЭБГО',        arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'pnv',        cmd = 'pnv',        description = 'Надеть/снять очки ночного видения',       arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'irv',        cmd = 'irv',        description = 'Надеть/снять инфракрасные очки',          arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'cruise',     cmd = 'cruise',     description = 'Адаптивный круиз-контроль',               arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'frp',        cmd = 'frp',        description = 'Выдать /fractionrp в радиусе',            arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'dep',        cmd = 'dep',        description = 'Рация департамента',                      arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'sob',        cmd = 'sob',        description = 'Проведение собеседования',                arg = '{id}',  text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'post',       cmd = 'post',       description = 'Меню системы постов',                     arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'patrool',    cmd = 'patrool',    description = 'Меню патрулирования',                     arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'zeks',       cmd = 'zeks',       description = 'Меню списка заключенных',                 arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'pum',        cmd = 'pum',        description = 'Меню умного повышения срока',             arg = '{id}',  text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'wanteds',    cmd = 'wanteds',    description = 'Меню общего списка /wanted',              arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'sum',        cmd = 'sum',        description = 'Меню умной выдачи розыска',               arg = '{id}',  text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'tsm',        cmd = 'tsm',        description = 'Меню умной выдачи штрафов',               arg = '{id}',  text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'forensic',   cmd = 'forensic',   description = 'Меню криминалистических экспертиз',       arg = '',      text = '', enable = true, editable = true, bind = "{}" },
+			{ key = 'afind',      cmd = 'afind',      description = 'Авто-поиск игрока по GPS',                arg = '{id}',  text = '/me достал{sex} свой КПК и зайдя в базу данных {fraction_tag} открыл{sex} дело гражданина N{id}&/me нажал{sex} на кнопку GPS отслеживания местоположения гражданина&', waiting = '2', enable = true, editable = true, bind = "{}" },
+
+			{ key = 'spcar',      cmd = 'spcar',      description = 'Заспавнить транспорт организации',        arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true, lead = true },
+			{ key = 'fcleaner',   cmd = 'fcleaner',   description = 'Уволить неактивных членов организации',   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", hidden = true, lead = true },
+			{ key = 'premium',    cmd = 'premium',    description = 'Выдача премий сотрудникам',               arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true, lead = true },
+			{ key = 'lm',         cmd = 'lm',         description = 'Лидерское фастменю (9/10 ранг)',          arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+
+			{ key = 'settime',    cmd = 'settime',    description = 'Установить время',        				   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", weather = true },
+			{ key = 'setweather', cmd = 'setweather', description = 'Установить погод',    					   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", weather = true },
+			{ key = 'st',         cmd = 'st',         description = 'Установить время',             		   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", hidden = true, weather = true },
+			{ key = 'sw',         cmd = 'sw',         description = 'Установить погоду',            		   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", hidden = true, weather = true },
+			{ key = 'bt',         cmd = 'bt',         description = 'Заблокировать смену времени сервером',    arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true, weather = true },
+			{ key = 'bw',         cmd = 'bw',         description = 'Заблокировать смену погоды сервером',     arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true, weather = true },
+
+			{ key = 'cam',        cmd = 'cam',        description = 'Свободная камера',                        arg = '',      text = '', enable = true, editable = true, bind = "{}", camera = true },
+			{ key = 'fov',        cmd = 'fov',        description = 'Изменить FOV',              			   arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", camera = true },
+
+			{ key = 'helper',     cmd = 'helper',     description = 'Открыть меню хелпера',                    arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'binder',     cmd = 'binder',     description = 'Открыть биндер команд',                   arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'hm',         cmd = 'hm',         description = 'Быстрые RP команды (/hm ID)',             arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'stop',       cmd = 'stop',       description = 'Остановить отыгровку любой RP команды',   arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'fixsize',    cmd = 'fixsize',    description = 'Сбросить размер интерфейса хелпера',      arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'debug',      cmd = 'debug',      description = 'Отслеживание серверных данных',           arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'ahm',        cmd = 'ahm',        description = 'Открыть мессенджер хелпера',              arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+
+			{ key = 'members',    cmd = 'members',    description = 'Кастомный /members',                      arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'leaders',    cmd = 'leaders',    description = 'Кастомный список лидеров',                arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'zams',       cmd = 'zams',       description = 'Кастомный список заместителей',           arg = '',      text = '', enable = true, editable = true, bind = "{}", hidden = true },
+			{ key = 'wanted',     cmd = 'wanted',     description = 'Алиас для /wanteds',                      arg = '{arg}', text = '', enable = true, editable = true, bind = "{}", hidden = true },
 		}
 	},
 	piemenu = {
@@ -1439,12 +1519,25 @@ local modules = {
 			font_size = 15,
 		}
 	},
+	camhack = {
+		name = 'Свободная камера',
+		path = config_dir .. "/CamHack.json",
+		data = {
+			general = { hud = true, chat_bubble = false },
+			binds = {
+				activate = '[18, 67]', disable = '[18, 86]',
+				foward = '[87]', back = '[83]', left = '[65]', right = '[68]',
+				left_foward = '[81]', right_foward = '[69]', up = '[16]', down = '[17]',
+				speed_plus = '[187]', speed_minus = '[189]', hud = '[121]'
+			}
+		}
+	},
 	buttons = {
 		name = 'Кнопки',
 		path = config_dir .. "/Buttons.json",
 		data = {
 			{
-				enable = true,
+				enable = false,
 				name = 'Броник',
 				icon = 'SHIELD',
 				action = '/armour',
@@ -1553,6 +1646,198 @@ local modules = {
 				{id = 110, name = 'огненную кирку', enable = true, rpTake = 1, range = 2.0},
 				{id = 156, name = 'кастомное оружие сервера', enable = true, rpTake = 4, range = 40},
 			},
+			list_arizona = {
+				{id = 71, name = 'пистолет Desert Eagle Steel', enable = true, rpTake = 4, range = 35},
+				{id = 72, name = 'пистолет Desert Eagle Gold', enable = true, rpTake = 4, range = 35},
+				{id = 73, name = 'пистолет Glock Gradient', enable = true, rpTake = 4, range = 35},
+				{id = 74, name = 'пистолет Desert Eagle Flame', enable = true, rpTake = 4, range = 35},
+				{id = 75, name = 'пистолет Python Royal', enable = true, rpTake = 4, range = 50},
+				{id = 76, name = 'пистолет Python Silver', enable = true, rpTake = 4, range = 50},
+				{id = 77, name = 'автомат AK-47 Roses', enable = true, rpTake = 1, range = 60},
+				{id = 78, name = 'автомат AK-47 Gold', enable = true, rpTake = 1, range = 60},
+				{id = 79, name = 'пулемёт M249 Graffiti', enable = true, rpTake = 1, range = 90},
+				{id = 80, name = 'золотую Сайгу', enable = true, rpTake = 1, range = 40},
+				{id = 81, name = 'ПП Standart', enable = true, rpTake = 4, range = 45},
+				{id = 82, name = 'пулемёт M249', enable = true, rpTake = 1, range = 90},
+				{id = 83, name = 'ПП Skorp', enable = true, rpTake = 4, range = 35},
+				{id = 84, name = 'автомат AKS74 камуфляжный', enable = true, rpTake = 1, range = 65},
+				{id = 85, name = 'автомат AK47 камуфляжный', enable = true, rpTake = 1, range = 65},
+				{id = 86, name = 'дробовик Rebecca', enable = true, rpTake = 1, range = 40},
+				{id = 87, name = 'Doomgun', enable = true, rpTake = 1, range = 35},
+				{id = 88, name = 'ледяной меч', enable = true, rpTake = 1},
+				{id = 89, name = 'портальную пушку', enable = true, rpTake = 4, range = 35},
+				{id = 90, name = 'оглушающую гранату', enable = true, rpTake = 3},
+				{id = 91, name = 'ослепляющую гранату', enable = true, rpTake = 3},
+				{id = 92, name = 'снайперскую винтовку TAC50', enable = true, rpTake = 1, range = 100},
+				{id = 93, name = 'оглушающий пистолет', enable = true, rpTake = 4, range = 12},
+				{id = 94, name = 'снежную пушку', enable = true, rpTake = 1, range = 35},
+				{id = 95, name = 'пиксельный бластер', enable = true, rpTake = 3, range = 35},
+				{id = 96, name = 'автомат M4 Gold', enable = true, rpTake = 1, range = 90},
+				{id = 97, name = 'бандитский дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 98, name = 'ПП Uzi Graffiti', enable = true, rpTake = 4, range = 35},
+				{id = 99, name = 'золотую монтировку', enable = true, rpTake = 1},
+				{id = 100, name = 'биту Compton', enable = true, rpTake = 1},
+				{id = 101, name = 'пистолет SciFi Deagle', enable = true, rpTake = 4, range = 35},
+				{id = 102, name = 'автомат SciFi AK47', enable = true, rpTake = 1, range = 65},
+				{id = 103, name = 'дробовик SciFi', enable = true, rpTake = 1, range = 40},
+				{id = 104, name = 'нож SciFi', enable = true, rpTake = 3},
+				{id = 105, name = 'сканер', enable = false, rpTake = 4},
+				{id = 106, name = 'золотой нож', enable = true, rpTake = 3},
+				{id = 107, name = 'катану Нир', enable = true, rpTake = 1},
+				{id = 108, name = 'холодное оружие', enable = true, rpTake = 3},
+				{id = 109, name = "электрошокер Taser X26P", enable = true, rpTake = 4, range = 12},
+				{id = 110, name = 'огненную кирку', enable = true, rpTake = 1},
+				{id = 111, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 112, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 113, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 114, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 115, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 116, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 117, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 118, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 119, name = 'обрез Ржавый Огонь', enable = true, rpTake = 4, range = 35},
+				{id = 120, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 121, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 122, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 123, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 124, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 125, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 126, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 127, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 128, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 129, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 130, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 131, name = 'автомат M4 Лесная Засада', enable = true, rpTake = 1, range = 90},
+				{id = 132, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 133, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 134, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 135, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 136, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 137, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 138, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 139, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 140, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 141, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 142, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 143, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 144, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 145, name = 'снайперскую винтовку', enable = true, rpTake = 1, range = 100},
+				{id = 146, name = 'снайперскую винтовку', enable = true, rpTake = 1, range = 100},
+				{id = 147, name = 'снайперскую винтовку', enable = true, rpTake = 1, range = 100},
+				{id = 148, name = 'снайперскую винтовку', enable = true, rpTake = 1, range = 100},
+				{id = 149, name = 'дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 150, name = 'дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 151, name = 'дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 152, name = 'дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 153, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 154, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 155, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 156, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 157, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 158, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				-- ARZ CUSTOM GUN: obj98
+				{id = 159, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 160, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 161, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 162, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 163, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 164, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 165, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 166, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 167, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 168, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 169, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 170, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 171, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 172, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 173, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 174, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 175, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 176, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 177, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 178, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 179, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 180, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 181, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 182, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 183, name = 'автомат AK47', enable = true, rpTake = 1, range = 65},
+				{id = 184, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 185, name = 'автомат M4', enable = true, rpTake = 1, range = 90},
+				{id = 186, name = 'ПП Micro Uzi', enable = true, rpTake = 3, range = 35},
+				{id = 187, name = 'ПП Tec9', enable = true, rpTake = 4, range = 35},
+				{id = 188, name = 'обрез', enable = true, rpTake = 4, range = 35},
+				{id = 189, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 190, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 191, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35}
+			},
+			list_rodina = {
+				{id = 71, name = 'биту', enable = true, rpTake = 1},
+				{id = 72, name = 'автомат M4 Gold', enable = true, rpTake = 1, range = 90},
+				{id = 73, name = 'бандитский дробовик', enable = true, rpTake = 1, range = 40},
+				{id = 74, name = 'ПП Uzi Graffiti', enable = true, rpTake = 4, range = 35},
+				{id = 75, name = 'золотую монтировку', enable = true, rpTake = 1},
+				{id = 76, name = 'биту Compton', enable = true, rpTake = 1},
+				{id = 77, name = 'пистолет Glock Standard', enable = true, rpTake = 4, range = 35},
+				{id = 78, name = 'пистолет Glock Gradient', enable = true, rpTake = 4, range = 35},
+				{id = 79, name = 'пистолет Glock Pink', enable = true, rpTake = 4, range = 35},
+				{id = 80, name = 'пистолет Desert Eagle Red', enable = true, rpTake = 4, range = 35},
+				{id = 81, name = 'пистолет Desert Eagle Black', enable = true, rpTake = 4, range = 35},
+				{id = 82, name = 'пистолет Desert Eagle Flame', enable = true, rpTake = 4, range = 35},
+				{id = 83, name = 'пистолет Desert Eagle Classic', enable = true, rpTake = 4, range = 35},
+				{id = 84, name = 'автомат AK47 Standard', enable = true, rpTake = 1, range = 65},
+				{id = 85, name = 'автомат AK-47 Roses', enable = true, rpTake = 1, range = 60},
+				{id = 86, name = 'автомат AK-47 Gold', enable = true, rpTake = 1, range = 60},
+				{id = 87, name = 'пистолет Python Eagle', enable = true, rpTake = 4, range = 50},
+				{id = 88, name = 'пистолет Python Standard', enable = true, rpTake = 4, range = 50},
+				{id = 89, name = 'пистолет Python Royal', enable = true, rpTake = 4, range = 50},
+				{id = 90, name = 'пистолет Python Silver', enable = true, rpTake = 4, range = 50},
+				{id = 91, name = 'автомат AKS74 Black', enable = true, rpTake = 1, range = 65},
+				{id = 92, name = 'автомат AKS74 Standard', enable = true, rpTake = 1, range = 65},
+				{id = 93, name = 'автомат AKS74 Gloss', enable = true, rpTake = 1, range = 65},
+				{id = 94, name = 'пистолет Макарова Black', enable = true, rpTake = 4, range = 35},
+				{id = 95, name = 'пистолет Макарова Standard', enable = true, rpTake = 4, range = 35},
+				{id = 96, name = 'пистолет Макарова Romanov', enable = true, rpTake = 4, range = 35},
+				{id = 97, name = 'пистолет Макарова Gold', enable = true, rpTake = 4, range = 35},
+				{id = 98, name = 'пистолет ТТ Standard', enable = true, rpTake = 4, range = 35},
+				{id = 99, name = 'пистолет ТТ Brown', enable = true, rpTake = 4, range = 35},
+				{id = 100, name = 'пистолет ТТ СССР 1', enable = true, rpTake = 4, range = 35},
+				{id = 101, name = 'пистолет ТТ СССР 2', enable = true, rpTake = 4, range = 35},
+				{id = 102, name = 'ПП Skorp Black', enable = true, rpTake = 4, range = 35},
+				{id = 103, name = 'ПП Skorp Gold', enable = true, rpTake = 4, range = 35},
+				{id = 104, name = 'ПП Skorp Standard', enable = true, rpTake = 4, range = 35},
+				{id = 105, name = 'пулемёт M249 Deserted', enable = true, rpTake = 1, range = 90},
+				{id = 106, name = 'пулемёт M249 Vietnam', enable = true, rpTake = 1, range = 90},
+				{id = 107, name = 'пулемёт M249', enable = true, rpTake = 1, range = 90},
+				{id = 108, name = 'пулемёт M249 Graffiti', enable = true, rpTake = 1, range = 90},
+				{id = 109, name = 'портальную пушку', enable = true, rpTake = 4, range = 35},
+				{id = 110, name = 'пиксельный бластер', enable = true, rpTake = 3, range = 35},
+				{id = 111, name = 'биту', enable = true, rpTake = 1},
+				{id = 112, name = 'ПП Standart', enable = true, rpTake = 4, range = 45},
+				{id = 113, name = 'золотую Сайгу', enable = true, rpTake = 1, range = 40},
+				{id = 114, name = 'Сайгу Black', enable = true, rpTake = 1, range = 40},
+				{id = 115, name = 'Сайгу Light', enable = true, rpTake = 1, range = 40},
+				{id = 116, name = 'винтовку Мосина', enable = true, rpTake = 1, range = 100},
+				{id = 117, name = 'винтовку Remington Royal', enable = true, rpTake = 1, range = 100},
+				{id = 118, name = 'автомат AK47 камуфляжный', enable = true, rpTake = 1, range = 65},
+				{id = 119, name = 'автомат AK47 Camouflage', enable = true, rpTake = 1, range = 65},
+				{id = 120, name = 'автомат AKS74 камуфляжный', enable = true, rpTake = 1, range = 65},
+				{id = 121, name = 'автомат AKS74 Camouflage', enable = true, rpTake = 1, range = 65},
+				{id = 122, name = 'пистолет Desert Eagle Camouflage', enable = true, rpTake = 4, range = 35},
+				{id = 123, name = 'пистолет Desert Eagle Camouflage', enable = true, rpTake = 4, range = 35},
+				{id = 124, name = 'пистолет Glock Camouflage', enable = true, rpTake = 4, range = 35},
+				{id = 125, name = 'пистолет Glock Camouflage', enable = true, rpTake = 4, range = 35},
+				{id = 126, name = 'Сайгу Camouflage', enable = true, rpTake = 1, range = 40},
+				{id = 127, name = 'Сайгу Camouflage', enable = true, rpTake = 1, range = 40},
+				{id = 128, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 129, name = 'пистолет Desert Eagle', enable = true, rpTake = 4, range = 35},
+				{id = 130, name = 'огненную катану', enable = true, rpTake = 1},
+				{id = 131, name = 'меч CP', enable = true, rpTake = 1},
+				{id = 132, name = 'дробовик Rebecca', enable = true, rpTake = 1, range = 40},
+				{id = 133, name = 'молот Queen', enable = true, rpTake = 1},
+				{id = 134, name = 'меч Лича', enable = true, rpTake = 1},
+				{id = 135, name = 'меч Ведьмака', enable = true, rpTake = 1},
+				{id = 136, name = 'ПП Skorp Standard', enable = true, rpTake = 4, range = 35}
+			},
             rpTakeNames = {
 				{"из-за спины", "за спину"},
 				{"из кармана", "в карман"},
@@ -1598,6 +1883,147 @@ local modules = {
 		data = {}
 	}
 }
+------------------------------------------------[ FRAC ]--------------------------------------------
+function get_fraction_pie(mode)
+	local default = {
+		{
+			name = 'Время',
+			icon = 'CLOCK',
+			action = '/time'
+		},
+		{
+			name = 'Анимка',
+			icon = 'TOILET',
+			action = '/piss'
+		},
+		{
+			name = 'Т/С',
+			icon = 'CAR',
+			next = {
+				{
+					name = 'Ремка',
+					icon = '',
+					action = '/repcar'
+				},
+				{
+					name = 'Канистра',
+					icon = '',
+					action = '/fillcar'
+				}
+			}
+		},
+		{
+			name = 'Оружие',
+			icon = 'GUN',
+			action = '/gun'
+		}
+	}
+	local police = {
+		{
+			name = 'Кричалка',
+			icon = 'VOLUME_HIGH',
+			action = '/ss'
+		},
+		{
+			name = 'Миранда',
+			icon = '',
+			action = '/mr'
+		},
+		{
+			name = 'Траффик стоп',
+			icon = 'BULLHORN',
+			next = {
+				{
+					name = '10-55',
+					icon = '',
+					action = '/55'
+				},
+				{
+					name = '10-66',
+					icon = '',
+					action = '/66'
+				}
+			}
+		},
+		{
+			name = 'Тайзер',
+			icon = 'GUN',
+			action = '/t'
+		}
+	}
+	return (mode == 'police' or mode == 'fbi') and police or default
+end
+function get_fraction_mode()
+    local acc = current_account()
+    if acc and type(acc.fraction_mode) == 'string' and acc.fraction_mode ~= '' and acc.fraction_mode ~= 'none' then
+        return acc.fraction_mode
+    end
+    local p = modules.player and modules.player.data
+    if p then
+        local tag = tostring(p.fraction_tag or '')
+        local frac = tostring(p.fraction or '')
+        local map = {
+            ['ЛСПД']='police', ['ЛВПД']='police', ['СФПД']='police', ['ВСПД']='police', ['СВАТ']='police', ['ГУВД']='police', ['КТЦ']='police', ['LSPD']='police', ['RCSD']='police', ['РКШД']='police',
+            ['ФБР']='fbi', ['ФСБ']='fbi', ['FBI']='fbi',
+            ['ЛСМЦ']='hospital', ['ЛВМЦ']='hospital', ['СФМЦ']='hospital', ['ДМЦ']='hospital', ['ВСМЦ']='hospital', ['СМП']='hospital', ['МУСС']='hospital',
+            ['СМИ ЛС']='smi', ['СМИ ЛВ']='smi', ['СМИ СФ']='smi', ['СМИ ВС']='smi', ['НА']='smi',
+            ['АНГ']='army', ['ВНГ']='army', ['ВС']='army',
+            ['ФИК']='prison', ['ФСИН']='prison',
+            ['Право']='gov', ['GOV']='gov',
+            ['ГЦЛ']='lc', ['МРЭО']='lc',
+            ['СТК']='ins',
+            ['ПД']='fd',
+            ['Судья']='judge',
+            ['YKZ']='mafia', ['LCN']='mafia', ['RM']='mafia', ['WMC']='mafia', ['TRB']='mafia', ['УМ']='mafia', ['КМ']='mafia', ['РМ']='mafia',
+            ['Грув']='ghetto', ['Балас']='ghetto', ['Вагос']='ghetto', ['Рифа']='ghetto', ['Ацтек']='ghetto', ['Волки']='ghetto',
+        }
+        if map[tag] then return map[tag] end
+        local best_key, best_val = nil, nil
+        for k, v in pairs(map) do
+            if frac:find(k, 1, true) then
+                if not best_key or #k > #best_key then best_key, best_val = k, v end
+            end
+        end
+        if best_val then return best_val end
+    end
+    
+    return 'none'
+end
+function set_fraction_mode(mode)
+    local acc = current_account()
+    if acc then
+        local new_mode = mode or 'none'
+        if acc.fraction_mode == new_mode then return end
+        acc.fraction_mode = new_mode
+        save_module('accounts')
+    end
+end
+function isMode(mode)
+    return get_fraction_mode() == mode
+end
+
+load_settings()
+----------------------------------------------[ AUTO DPI ]------------------------------------------
+if not settings.ui.auto_dpi then
+	print('Автоматическое определение DPI интерфейса...')
+	local dpi_new
+	if IS_MOBILE then
+		dpi_new = tonumber(MONET_DPI_SCALE) or 1
+	else
+		local sx = tonumber(sizeX) or 0
+		local sy = tonumber(sizeY) or 0
+		if sx < 320 or sy < 240 then
+			dpi_new = 1
+		else
+			dpi_new = math.min(sx / 1366, sy / 768)
+		end
+	end
+	dpi_new = math.max(0.5, math.min(3, dpi_new))
+	settings.ui.dpi = math.floor(dpi_new * 1000 + 0.5) / 1000
+	settings.ui.auto_dpi = true
+	print('DPI интерфейса: ' .. tostring(settings.ui.dpi))
+	save_settings()
+end
 ---------------------------------------------[ INIT BASE_FILE ]-----------------------------------
 for key, m in pairs(modules) do
 	if type(m) == 'table' and type(m.path) == 'string' then
@@ -1638,35 +2064,79 @@ local function backup_module_list()   return bk and bk.module_list() or {} end
 local function migrate_custom_commands()
 	local m = modules.custom_commands
 	if not m or type(m.data) ~= 'table' then return false end
-	local changed = false
-	for _, item in ipairs(m.data) do
-		if type(item) == 'table' and item.bind == nil then
-			item.bind = '{}'
+	local changed, settings_changed = false, false
+
+	local def_list = m.defaults or {}
+	local def_by_key = {}
+	for _, d in ipairs(def_list) do
+		if type(d) == 'table' and d.key then def_by_key[d.key] = d end
+	end
+
+	local have = {}
+	for _, it in ipairs(m.data) do
+		if type(it) == 'table' and it.key then have[it.key] = it end
+	end
+
+	for _, d in ipairs(def_list) do
+		if type(d) == 'table' and d.key and not have[d.key] then
+			local copy = deep_copy(d)
+			table.insert(m.data, copy)
+			have[d.key] = copy
 			changed = true
 		end
 	end
-	if not changed and doesFileExist(m.path) then
-		local f = io.open(m.path, 'r')
-		if f then
-			local ok, raw = pcall(function() return f:read('*a') end)
-			f:close()
-			if ok and raw then
-				local ok2, file_data = pcall(decodeJson, raw)
-				if ok2 and type(file_data) == 'table' then
-					for _, entry in ipairs(file_data) do
-						if type(entry) == 'table' and entry.bind == nil then
-							changed = true
-							break
-						end
+
+	local FLAGS = { 'hidden', 'weather', 'camera', 'lead' }
+	for _, item in ipairs(m.data) do
+		if type(item) == 'table' and item.key then
+			local def = def_by_key[item.key]
+			if item.editable ~= true then item.editable = true; changed = true end
+			if item.bind == nil then item.bind = '{}'; changed = true end
+
+			if def then
+				for _, flag in ipairs(FLAGS) do
+					local want = def[flag] == true
+					local cur  = item[flag] == true
+					if want ~= cur then
+						item[flag] = want or nil
+						changed = true
 					end
+				end
+				if def.hidden == true and def.lead ~= true and item.enable ~= true then
+					item.enable = true
+					changed = true
 				end
 			end
 		end
 	end
-	if changed then
-		save_module('custom_commands')
-		print('Миграция кастомных команд: поле bind добавлено в файл.')
+
+	settings.lead = settings.lead or {}
+	local lead = settings.lead
+	if not lead.migrated_to_list then
+		local function apply(key, enabled, cmd)
+			local it = have[key]
+			if not it then return end
+			if enabled ~= nil and it.enable ~= enabled then it.enable = enabled end
+			if type(cmd) == 'string' and cmd ~= '' and it.cmd ~= cmd then it.cmd = cmd end
+		end
+		apply('spcar',    lead.spcar_enable ~= false)
+		apply('fcleaner', lead.fcleaner_enable ~= false)
+		apply('premium',  lead.premium_enable == true, lead.premium_cmd)
+
+		local sp, fc = have['spcar'], have['fcleaner']
+		if sp and type(sp.text) == 'string' and sp.text ~= '' and (lead.spcar_text or '') == '' then
+			lead.spcar_text = sp.text
+		end
+		if fc and type(fc.text) == 'string' and fc.text ~= '' and (lead.fcleaner_reason or '') == '' then
+			lead.fcleaner_reason = fc.text
+		end
+
+		lead.migrated_to_list = true
+		changed, settings_changed = true, true
 	end
+
+	if settings_changed then pcall(save_settings) end
+	if changed then save_module('custom_commands', true) end
 	return changed
 end
 -----------------------------------------[ ACCOUNTS SYSTEM ]-------------------------------------
@@ -1682,8 +2152,7 @@ function current_account()
 end
 function account_folder(name) return trim(tostring(name):gsub('[%/%\\%:%*%?"%<%>%|]', '_')) end
 function account_dir_for(name)
-	local acc = find_account(name)
-	if (acc and acc.is_guest) or not name or name == '' then return ACCOUNTS_BASE end
+	if not name or name == '' then return ACCOUNTS_BASE end
 	return ACCOUNTS_BASE .. '/' .. account_folder(name)
 end
 function find_account(name)
@@ -1699,6 +2168,9 @@ function is_account_name_taken(name, exclude_index)
 		if i ~= exclude_index and norm(acc.name) == n then return true end
 	end
 	return false
+end
+function is_account_name_reserved(name)
+	return norm(tostring(name or '')) == 'other'
 end
 function is_account_fully_setup() local a = current_account() return a and a.setup_complete == true end
 function mark_account_setup_complete()
@@ -1721,7 +2193,7 @@ function remove_account_dir(name)
 	if dir == ACCOUNTS_BASE or not doesDirectoryExist(dir) then return end
 	if IS_MOBILE then wipe_account_folder(name); pcall(os.remove, dir)
 	else win_sh_delete(dir) end
-	print('[ACCOUNTS] ' .. (doesDirectoryExist(dir) and 'НЕ удалена папка: ' or 'Папка удалена: ') .. dir)
+	print((doesDirectoryExist(dir) and 'НЕ удалена папка: ' or 'Папка удалена: ') .. dir)
 end
 function copy_account_data(from_name, to_name)
 	local from_acc, to_acc = find_account(from_name), find_account(to_name)
@@ -1773,7 +2245,7 @@ function switch_account(name)
         wipe_account_folder(target.name)
     end
     save_module('accounts')
-    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Переключение на аккаунт ' .. tostring(message_color_hex) .. tostring(name) .. '{ffffff}...', message_color)
+    notify('accounts', '[' .. CHAT_PREFIX .. '] {ffffff}Переключение на аккаунт ' .. tostring(message_color_hex) .. tostring(name) .. '{ffffff}...', message_color)
     reload_script = true
     thisScript():reload()
 end
@@ -1786,19 +2258,141 @@ local function format_playtime(seconds)
 	return string.format('%dч %dм %dс', h, m, s)
 end
 function track_account_usage()
-	local acc = find_account(modules.accounts.data.current)
-	if not acc then return end
-	local today = os.date('%d.%m.%Y')
-	if not acc.first_use_day then
-		acc.first_use_day = today
-		acc.last_use_day = today
-		acc.use_days = 1
-		save_module('accounts')
-	elseif acc.last_use_day ~= today then
-		acc.last_use_day = today
-		acc.use_days = (acc.use_days or 0) + 1
-		save_module('accounts')
+    local acc = find_account(modules.accounts.data.current)
+    if not acc then return end
+    local today = os.date('%d.%m.%Y')
+    if not acc.first_use_day then
+        acc.first_use_day = today
+        acc.last_use_day = today
+        acc.use_days = 1
+        save_module('accounts', true)
+    elseif acc.last_use_day ~= today then
+        acc.last_use_day = today
+        acc.use_days = (acc.use_days or 0) + 1
+        save_module('accounts', true)
+    end
+end
+------------------------------------------------[ SERVER ]--------------------------------------
+local servers = {
+	{name = 'Межпроектный', number = '00'},
+	-- Arizona
+	{name = 'Phoenix', number = '01'},
+	{name = 'Tucson', number = '02'},
+	{name = 'Scottdale', number = '03'},
+	{name = 'Chandler', number = '04'},
+	{name = 'Brainburg', number = '05'},
+	{name = 'SaintRose', number = '06'},
+	{name = 'Mesa', number = '07'},
+	{name = 'Red Rock', number = '08'},
+	{name = 'Yuma', number = '09'},
+	{name = 'Surprise', number = '10'},
+	{name = 'Prescott', number = '11'},
+	{name = 'Glendale', number = '12'},
+	{name = 'Kingman', number = '13'},
+	{name = 'Winslow', number = '14'},
+	{name = 'Payson', number = '15'},
+	{name = 'Gilbert', number = '16'},
+	{name = 'Show Low', number = '17'},
+	{name = 'Casa Grande', number = '18'},
+	{name = 'Page', number = '19'},
+	{name = 'Sun City', number = '20'},
+	{name = 'Queen Creek', number = '21'},
+	{name = 'Sedona', number = '22'},
+	{name = 'Holiday', number = '23'},
+	{name = 'Wednesday', number = '24'},
+	{name = 'Yava', number = '25'},
+	{name = 'Faraway', number = '26'},
+	{name = 'Bumble Bee', number = '27'},
+	{name = 'Christmas', number = '28'},
+	{name = 'Mirage', number = '29'},
+	{name = 'Love', number = '30'},
+	{name = 'Drake', number = '31'},
+	{name = 'Space', number = '32'},
+	{name = 'Home', number = '33'},
+	-- Arizona Mobile
+	{name = 'Mobile III', number = '103'},
+	{name = 'Mobile II', number = '102'},
+	{name = 'Mobile I', number = '101'},
+	-- Arizona VC
+	{name = 'Vice City'	, number = '200'},
+	-- Rodina RP
+	{name = 'Центральный округ'	, number = '301'},
+	{name = 'Южный округ', number = '302'},
+	{name = 'Северный округ', number = '303'},
+	{name = 'Восточный округ', number = '304'},
+	{name = 'Западный округ', number = '305'},
+	{name = 'Приморский округ', number = '306'},
+	{name = 'Федеральный округ', number = '307'},
+	-- Rodina RP Mobile
+	{name = 'Москва', number = '401'},
+	{name = 'Санкт Петербург', number = '402'},
+	{name = 'Екатеринбург', number = '403'}
+}
+function getServerNumber()
+	local server_name = sampGetCurrentServerName()
+	local name = (server_name or ''):gsub('%-', ' ')
+	for _, s in ipairs(servers) do
+		if name:find(s.name, 1, true) then
+			return s.number
+		end
 	end
+	return '00'
+end
+function getServerName(number)
+	for _, s in ipairs(servers) do
+		if tostring(number) == tostring(s.number) then
+			return s.name
+		end
+	end
+	return ''
+end
+-------------------------------------------------[ FRAC ]---------------------------------------
+function get_fraction_cmds(selected, is_manage)
+	local cmds = is_manage and {} or {
+		{cmd = "time", description = "Посмотреть время", text = "/me взглянул{sex} на свои часы с гравировкой \"{fraction}\"&/time&/do На часах видно время {get_time}.", arg = "", enable = true, waiting = "2", bind = "{}"},
+		{cmd = "cure", description = "Поднять игрока из стадии", text = "/me наклоняется над человеком, и прощупывает его пульс на сонной артерии&/cure {id}&/do Пульс отсутствует.&/me начинает делать человеку непрямой массаж сердца, время от времени проверяя пульс&/do Спустя несколько минут сердце человека начало биться.&/do Человек пришел в сознание.&/todo Отлично*улыбаясь", arg = "{id}", enable = true, waiting = "2", bind = "{}"},
+	}
+	local function append(t) for _, c in ipairs(t or {}) do cmds[#cmds+1] = c end end
+	local function remove_by_names(names)
+		local set = {}; for _, n in ipairs(names) do set[n] = true end
+		for i = #cmds, 1, -1 do if set[cmds[i].cmd] then table.remove(cmds, i) end end
+	end
+	if is_manage then
+		local mm = modules.commands.data.commands_manage
+		if     selected == 'mafia'  then append(mm.mafia)
+		elseif selected == 'ghetto' then append(mm.ghetto)
+		else
+			append(mm.goss)
+			if     selected == 'fbi'    then append(mm.goss_fbi)
+			elseif selected == 'prison' then append(mm.goss_prison)
+			elseif selected == 'gov'    then append(mm.goss_gov) end
+		end
+	else
+		local mc = modules.commands.data.commands
+		local routes = {
+			police   = {mc.police},
+			fbi      = {mc.police, mc.fbi, mc.mafia},
+			hospital = {mc.hospital},
+			smi      = {mc.smi},
+			army     = {mc.army},
+			prison   = {mc.prison, mc.army},
+			lc       = {mc.lc},
+			gov      = {mc.gov},
+			ins      = {mc.ins},
+			fd       = {mc.fd},
+			mafia    = {mc.mafia},
+			ghetto   = {mc.ghetto},
+			judge    = {mc.judge},
+		}
+		if routes[selected] then
+			for _, t in ipairs(routes[selected]) do append(t) end
+			if selected == 'fbi' then remove_by_names({'lead','unlead'}) end
+			if selected == 'hospital' and tonumber(getServerNumber()) > 300 then
+				remove_by_names({'hla','hlb','ant','pilot','medin','mt'})
+			end
+		end
+	end
+	return cmds
 end
 ---------------------------------------------[ LOAD MODULES ]-----------------------------------
 local function sobes_fix_text(v)
@@ -1869,7 +2463,7 @@ function ensure_sobes_defaults()
     if nd ~= m.docs or na ~= m.about then m.docs, m.about = nd, na; changed = true end
     if changed or d.initialized ~= true then
         d.initialized = true
-        save_module('sobes')
+        save_module('sobes', true)
     end
 end
 local function detect_id_field(arr)
@@ -1883,9 +2477,12 @@ local function detect_id_field(arr)
     end
     return nil
 end
-local function deep_merge(default, loaded)
+local function deep_merge(default, loaded, path)
+    path = path or ''
     if type(default) ~= 'table' then return loaded ~= nil and loaded or default, false end
-    if type(loaded) ~= 'table' then return deep_copy(default), true end
+    if type(loaded) ~= 'table' then
+        return deep_copy(default), true
+    end
     local changed = false
     local idf = detect_id_field(default)
     if idf then
@@ -1967,9 +2564,12 @@ local function find_backup_file(path)
     if doesFileExist(local_bak) then return local_bak end
     return nil
 end
-function save_module(key)
+function save_module(key, silent)
     local module = modules[key]
-    if not module then print('Неизвестный модуль: ' .. tostring(key)) return false end
+    if not module then 
+        if not silent then print('Неизвестный модуль: ' .. tostring(key)) end
+        return false 
+    end
     local data = module.data
     if key == 'sobes' and type(data) == 'table' then
         local copy = {}
@@ -2016,13 +2616,13 @@ function save_module(key)
             direct:write(content)
             direct:close()
             os.remove(tmp)
-            print('Модуль "' .. module.name .. '" сохранён (прямая запись)')
+            if not silent then print('Модуль "' .. module.name .. '" сохранён (прямая запись)') end
             return true
         end
         print('Не удалось заменить файл модуля "' .. module.name .. '" (временный файл сохранён)')
         return false
     end
-    print('Модуль "' .. module.name .. '" сохранён')
+    if not silent then print('Модуль "' .. module.name .. '" сохранён') end
     return true
 end
 function load_module(key)
@@ -2070,29 +2670,56 @@ function load_module(key)
     if key == 'weapon' then
         if migrate_weapon_config(loaded, module.data) then changed = true end
     end
-    if key == 'commands' then
-        local mode = get_fraction_mode()
-        local defs = (module.data.commands or {})[mode] or {}
-        local my = loaded.commands and loaded.commands.my
-        if type(my) == 'table' and #defs > 0 then
-            local have = {}
-            for _, c in ipairs(my) do
-                if type(c) == 'table' and c.cmd then have[c.cmd] = c end
-            end
-            for _, d in ipairs(defs) do
-                if type(d) == 'table' and d.cmd then
-                    local ex = have[d.cmd]
-                    if ex then
-                        for k, v in pairs(d) do
-                            if ex[k] == nil then ex[k] = deep_copy(v); changed = true end
-                        end
-                    else
-                        table.insert(my, deep_copy(d))
-                        changed = true
-                    end
-                end
-            end
-        end
+	if key == 'commands' then
+		local mode = get_fraction_mode()
+		local defs = get_fraction_cmds(mode, false)
+		local my = loaded.commands and loaded.commands.my
+		if type(my) == 'table' and #defs > 0 then
+			local have = {}
+			for _, c in ipairs(my) do
+				if type(c) == 'table' and c.cmd then have[c.cmd] = c end
+			end
+			for _, d in ipairs(defs) do
+				if type(d) == 'table' and d.cmd then
+					local ex = have[d.cmd]
+					if ex then
+						for k, v in pairs(d) do
+							if ex[k] == nil then ex[k] = deep_copy(v); changed = true end
+						end
+					else
+						table.insert(my, deep_copy(d))
+						changed = true
+					end
+				end
+			end
+		end
+		local cm_defs = get_fraction_cmds(mode, true)
+		local cm_loaded = loaded.commands_manage
+		if type(cm_loaded) == 'table' then
+			cm_loaded.my = cm_loaded.my or {}
+			local cm_my = cm_loaded.my
+			local have = {}
+			for _, c in ipairs(cm_my) do
+				if type(c) == 'table' and c.cmd then have[c.cmd] = c end
+			end
+			for _, d in ipairs(cm_defs) do
+				if type(d) == 'table' and d.cmd then
+					local ex = have[d.cmd]
+					if ex then
+						for k, v in pairs(d) do
+							if ex[k] == nil then ex[k] = deep_copy(v); changed = true end
+						end
+					else
+						table.insert(cm_my, deep_copy(d))
+						have[d.cmd] = d
+						changed = true
+					end
+				end
+			end
+		end
+	end
+    if key == 'custom_commands' and not module.defaults then
+        module.defaults = deep_copy(module.data)
     end
     module.data = loaded
     module.__loaded = true
@@ -2117,19 +2744,19 @@ function load_modules()
     if IS_MOBILE and modules.buttons then load_module('buttons') end
     if pie_ok then
         if modules.piemenu then load_module('piemenu') end
-		if settings.general.piemenu == nil then
-			settings.general.piemenu = true
-			save_settings()
-		end
-    else
+        if settings.general.piemenu == nil then
+            settings.general.piemenu = true
+            save_settings()
+        end
+    elseif settings.general.piemenu ~= false then
         settings.general.piemenu = false
         save_settings()
     end
-    if memory_ok then 
+    if memory_ok then
         if modules.crosshair then load_module('crosshair') end
-    else 
-        settings.general.crosshair = false 
-        save_settings() 
+    elseif settings.general.crosshair ~= false then
+        settings.general.crosshair = false
+        save_settings()
     end
     if isMode('police') or isMode('fbi') then 
         for _, m in ipairs({'smart_uk', 'smart_pdd', 'forensic'}) do
@@ -2170,6 +2797,46 @@ if _G._pending_fraction_migration then
         save_module('accounts')
     end
 end
+local function migrate_guest_to_folder()
+    local data = modules.accounts and modules.accounts.data
+    if not data then return end
+    local guest_acc = nil
+    for _, acc in ipairs(data.list or {}) do
+        if acc.is_guest then guest_acc = acc; break end
+    end
+    if not guest_acc then return end
+    local guest_name = guest_acc.name or 'Гостевой'
+    local new_dir = ACCOUNTS_BASE .. '/' .. account_folder(guest_name)
+    if doesDirectoryExist(new_dir) then return end
+    local has_root_files = false
+    for key, m in pairs(modules) do
+        if key ~= 'accounts' and type(m) == 'table' and m.base_file then
+            if doesFileExist(ACCOUNTS_BASE .. '/' .. m.base_file) then
+                has_root_files = true; break
+            end
+        end
+    end
+    if not has_root_files then return end
+    pcall(createDirectory, new_dir)
+    local copied = 0
+    for key, m in pairs(modules) do
+        if key ~= 'accounts' and type(m) == 'table' and m.base_file then
+            local old_path = ACCOUNTS_BASE .. '/' .. m.base_file
+            if doesFileExist(old_path) then
+                local f = io.open(old_path, 'rb')
+                if f then
+                    local content = f:read('*a'); f:close()
+                    local f2 = io.open(new_dir .. '/' .. m.base_file, 'wb')
+                    if f2 then f2:write(content); f2:close(); copied = copied + 1 end
+                    if IS_MOBILE then pcall(os.remove, old_path)
+                    else pcall(win_sh_delete, old_path) end
+                end
+            end
+        end
+    end
+    print('Миграция гостевого аккаунта: ' .. copied .. ' файлов в ' .. new_dir)
+end
+pcall(migrate_guest_to_folder)
 local acc = current_account()
 if acc and acc.fraction_mode and acc.fraction_mode ~= '' then
     set_fraction_mode(acc.fraction_mode)
@@ -2232,6 +2899,7 @@ end
 if modules.crosshair and modules.crosshair.data then
     _G.__crosshair_font_nm = modules.crosshair.data.font_name or 'Arial'
     _G.__crosshair_font_sz = modules.crosshair.data.font_size or 15
+    if _G.__crosshair_font then renderFreeFont(_G.__crosshair_font) end
     _G.__crosshair_font = renderCreateFont(_G.__crosshair_font_nm, _G.__crosshair_font_sz, 1)
 end
 -------------------------------------------[ CUSTOM COMMANDS ]--------------------------------------
@@ -2296,6 +2964,7 @@ local MODULE = {
 		step2_result = 0,
 		fraction_selector = 0,
 		fraction_selector_text = '',
+		nick_prefilled = false,
 	},
 	TermsConfirm = { 
 		Window = imgui.new.bool(),
@@ -2352,6 +3021,7 @@ local MODULE = {
 		input_search_tag = imgui.new.char[64](""),
 		tag = {},
 		tags = {},
+		tags_cache = { updated_at = -math.huge, examples = {} },
 	},
 	CustomCmdEdit = {
 		index = nil,
@@ -2389,6 +3059,15 @@ local MODULE = {
 		info_buf = imgui.new.char[64](""),
 		info_edit_id = nil,
 		info_open = false,
+	},
+	Premium = {
+		Window = imgui.new.bool(),
+		amount = imgui.new.char[12]('100000'),
+		min_amount = 100000,
+		max_amount = 20000000,
+		selected = {},
+		counts = {},
+		sending = false,
 	},
 	OrgLists = {
 		Window = imgui.new.bool(),
@@ -2439,6 +3118,10 @@ local MODULE = {
 	AutoClicker = { 
 		active = false 
 	},
+	AutoZ = {
+		target_id = nil,
+		expires_at = 0,
+	},
 	AutoInvite = {},
 	Departament = {
 		Window = imgui.new.bool(),
@@ -2464,7 +3147,6 @@ local MODULE = {
 		start_time = 0,
 		current_time = 0,
 		time = 0,
-		process_doklad = false,
 		auto_doklad = { time = 0, },
 	},
 	Wanted = {
@@ -2510,7 +3192,6 @@ local MODULE = {
 		start_time = 0,
 		current_time = 0,
 		time = 0,
-		process_doklad = false,
 		code = 'CODE 4',
 		mark = 'ADAM',
 		patrol_type = settings.mj.patrol_type or 1,
@@ -2551,12 +3232,18 @@ local MODULE = {
 		ants = imgui.new.int(1),
 		player_id = nil
 	},
-	HealChat = {
-		Window = imgui.new.bool(),
-		bool = false,
-		player_id = nil,
-		worlds = {'вылечи', 'лечи', 'хил', 'лек', 'heal', 'hil', 'lek', 'табл', 'болит', 'голова', 'лекни', 'ktr', 'ktxb', 'ujkjdf'},
-	},
+HealChat = {
+    Window = imgui.new.bool(),
+    bool = false,
+    player_id = nil,
+    worlds = {
+        'вылечи', 'лечи', 'хил', 'лек', 'спаси', 'помоги',
+        'нужна помощь', 'скорая', 'доктор', 'медик', 'болит',
+        'голов', 'табл',
+        'heal', 'help', 'doc', 'doctor', 'medic', 'lek', 'hil',
+        'ktxb', 'gjvjub', 'crjhjq', 'ljr', 'ujkjdf', 'ujkjd',
+    },
+},
 	GoDeath = {
 		player_id = nil,
 		locate = '',
@@ -2715,6 +3402,44 @@ local MODULE = {
 		colored_ping = imgui.new.bool(modules.scoreboard.data.colored_ping),
 		call_checker = false
 	},
+	Finkovoz = {
+		Window = imgui.new.bool(),
+		summary = u8'Доступно 0 бизнесов на общую сумму $0',
+		max_input = imgui.new.int(),
+		cargo = 0,
+		max_cargo = default_settings.mafia.finkovozka.max,
+		scan_timeout = 5,
+		refresh_interval = 0.1,
+		catalog_path = config_dir .. '/Business.json',
+		format_amount = function(amount)
+			local grouped = ('%.0f'):format(amount):reverse():gsub('(%d%d%d)', '%1.'):reverse()
+			return (grouped:gsub('^%.', ''))
+		end,
+		distance = function(a, b)
+			return getDistanceBetweenCoords3d(a.x, a.y, a.z, b.x, b.y, b.z)
+		end,
+	},
+	CamHack = {
+		ControlWindow = imgui.new.bool(),
+		active = false,
+		speed = 0.2,
+		hotkeys = {},
+		keys = {},
+		bind_specs = {
+			{key = 'activate', label = 'Включить камеру'},
+			{key = 'disable', label = 'Выключить камеру'},
+			{key = 'foward', label = 'Вперёд'}, {key = 'back', label = 'Назад'},
+			{key = 'left', label = 'Влево'}, {key = 'right', label = 'Вправо'},
+			{key = 'left_foward', label = 'Влево и вперёд'}, {key = 'right_foward', label = 'Вправо и вперёд'},
+			{key = 'up', label = 'Подняться'}, {key = 'down', label = 'Опуститься'},
+			{key = 'speed_plus', label = 'Увеличить скорость'}, {key = 'speed_minus', label = 'Уменьшить скорость'},
+			{key = 'hud', label = 'Интерфейс игры и радар'}
+		},
+	},
+	FOV = {
+		enabled = settings.general.fov ~= 0,
+		active = false,
+	},
 	CommandStop = {
 		Window = imgui.new.bool()
 	},
@@ -2842,7 +3567,7 @@ local function get_forensic_settings(index)
 end
 local function run_forensic_rp(index)
     if MODULE.Binder.state.isActive then
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
+        notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
         play_sound()
         return false
     end
@@ -2866,23 +3591,23 @@ local function run_forensic_rp(index)
                     MODULE.Binder.state.isStop  = false
                     MODULE.Binder.state.isActive = false
                     if IS_MOBILE and settings.general.mobile_stop_button then MODULE.CommandStop.Window[0] = false end
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка экспертизы «' .. (forensic_name or chat_cmd) .. '» успешно остановлена!', message_color)
+                    notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка экспертизы «' .. (forensic_name or chat_cmd) .. '» успешно остановлена!', message_color)
                     return
                 end
                 if line == '{pause}' then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Экспертиза «' .. (forensic_name or chat_cmd) .. '» поставлена на паузу!', message_color)
+                    notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Экспертиза «' .. (forensic_name or chat_cmd) .. '» поставлена на паузу!', message_color)
                     if not IS_MOBILE then
                         if hotkey_ok and settings.binds.action then
-                            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.action) .. ' {ffffff}или вызовите курсор открыв чат (T/F6)', message_color)
+                            notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.action) .. ' {ffffff}или вызовите курсор открыв чат (T/F6)', message_color)
                         else
-                            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения вызовите курсор открыв чат (T/F6)', message_color)
+                            notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения вызовите курсор открыв чат (T/F6)', message_color)
                         end
                     end
                     MODULE.Binder.state.isPause = true
                     if type(MODULE.CommandPause) == 'table' then MODULE.CommandPause.Window[0] = true end
                     while MODULE.Binder.state.isPause do wait(0) end
                     if not MODULE.Binder.state.isStop then
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Продолжаю отыгровку экспертизы «' .. (forensic_name or chat_cmd) .. '».', message_color)
+                        notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Продолжаю отыгровку экспертизы «' .. (forensic_name or chat_cmd) .. '».', message_color)
                     end
                 elseif line:find('^{wait%((%d+)%)%}$') then
                     wait(tonumber(line:match('^{wait%((%d+)%)%}$')))
@@ -3101,7 +3826,7 @@ MODULE.Binder.tags = {
 	},
 	{
 		key = "get_cardinal",
-		description = "Сторона света по направлению взгляда",
+		description = "Сторона света по взгляду",
 		category = "Общее",
 		mode = "all",
 		func = function()
@@ -3316,6 +4041,17 @@ MODULE.Binder.tags = {
 		func = function() return get_near_car(true) end
 	},
 	{
+		key = "get_near_car_id",
+		description = "ID ближайшего т/с",
+		category = "Транспорт",
+		mode = "all",
+		func = function()
+			local id = get_near_car(false, true)
+			if type(id) == 'number' and id >= 0 then return tostring(id) end
+			return ''
+		end
+	},
+	{
 		key = "get_car_units",
 		description = "Напарники в вашем т/с",
 		category = "Транспорт",
@@ -3360,6 +4096,13 @@ MODULE.Binder.tags = {
 			end
 			return units ~= '' and units or 'Нету'
 		end
+	},
+	{
+		key = "get_car_units_report",
+		description = "Состав юнита для доклада",
+		category = "Транспорт",
+		mode = "all",
+		func = function() local units = MODULE.Binder.tag.get_car_units(); return units ~= '' and units ~= 'Нету' and (' в составе юнита ' .. units) or '' end
 	},
 	{
 		key = "switchCarSiren",
@@ -3466,6 +4209,27 @@ MODULE.Binder.tags = {
 		category = "Полиция",
 		mode = "police",
 		func = function() return format_duration_words(MODULE.Patrool.time) end
+	},
+	{
+		key = "get_patrool_post",
+		description = "Название поста патруля",
+		category = "Армия",
+		mode = "army",
+		func = function() local post = MODULE.ArmyPatrool.post; if post == '' then post = MODULE.Binder.tag.get_area() end; return post end
+	},
+	{
+		key = "get_fire_lvl",
+		description = "Степень текущего пожара",
+		category = "Пожарные",
+		mode = "fd",
+		func = function() return MODULE.Fires.lvl end
+	},
+	{
+		key = "get_fire_location",
+		description = "Локация текущего пожара",
+		category = "Пожарные",
+		mode = "fd",
+		func = function() return MODULE.Fires.location end
 	},
 	{
 		key = "get_price_heal",
@@ -3846,8 +4610,431 @@ MODULE.Binder.tags = {
 		mode = "lc",
 		func = function() return settings.lc.price.train1 end
 	},
+	{
+		key = "screenshot",
+		description = "Сделать скриншот экрана",
+		category = "Биндер",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			return ''
+		end
+	},
+	{
+		key = "show_medcard_menu",
+		description = "Меню выбора статуса и срока мед.карты",
+		category = "Менюшки",
+		mode = "hospital",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "show_recept_menu",
+		description = "Меню количества рецептов",
+		category = "Менюшки",
+		mode = "hospital",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "show_ant_menu",
+		description = "Меню количества антибиотиков",
+		category = "Менюшки",
+		mode = "hospital",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "show_rank_menu",
+		description = "Меню выбора ранга сотрудника",
+		category = "Менюшки",
+		mode = "all",
+		min_rank = 9,
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "lmenu_spcar",
+		description = "Спавн транспорта организации",
+		category = "Менюшки",
+		mode = "all",
+		min_rank = 9,
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "lmenu_vc_vize",
+		description = "Управление визой сотрудника",
+		category = "Менюшки",
+		mode = "all",
+		min_rank = 9,
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "give_platoon",
+		description = "Назначить взвод игроку",
+		category = "Менюшки",
+		mode = "all",
+		min_rank = 9,
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "sellrank({id})",
+		description = "Продажа ранга",
+		category = "Менюшки",
+		mode = "all",
+		min_rank = 9,
+		no_preview = true,
+		func = function() return '' end
+	},
 }
 for _, tag in ipairs(MODULE.Binder.tags) do MODULE.Binder.tag[tag.key] = tag.func end
+function binder_tag_visible(tag)
+	if type(tag) ~= 'table' then return false end
+	if tag.mode and tag.mode ~= 'all' and tag.mode ~= get_fraction_mode() then return false end
+	if tag.min_rank then
+		local rank = tonumber(modules.player and modules.player.data and modules.player.data.fraction_rank_number) or 0
+		if rank < tag.min_rank then return false end
+	end
+	return true
+end
+function get_binder_tag_examples()
+	local cache = MODULE.Binder.tags_cache
+	local now = imgui.GetTime()
+	if now - cache.updated_at >= 1 then
+		local examples = {}
+		for _, tag in ipairs(MODULE.Binder.tags) do
+			local example = ''
+			if tag.func and not tag.no_preview then
+				local ok, result = pcall(tag.func)
+				if ok and result then example = tostring(result) end
+			end
+			examples[tag.key] = u8(example)
+		end
+		cache.examples, cache.updated_at = examples, now
+	end
+	return cache.examples
+end
+----------------------------------------------[ NOTIFY ]--------------------------------------------
+local function notify_api(name)
+	local N = MODULE.Notify
+	if type(N) == 'table' and type(N[name]) == 'function' then return N[name] end
+	return nil
+end
+
+function initialize_notify()
+	MODULE.Notify = nil
+	if not notify_ok or type(notify_mod) ~= 'table' or type(notify_mod.init) ~= 'function' then return end
+	local ok = pcall(notify_mod.init, {
+		imgui = imgui, fa = fa, u8 = u8,
+		settings = settings, module = MODULE,
+		chat_prefix = CHAT_PREFIX, message_color = message_color,
+		play_sound = function() play_sound() end,
+	})
+	if ok then MODULE.Notify = notify_mod end
+end
+
+local function notif_mode_host()
+	local n = settings and settings.notifications
+	if type(n) ~= 'table' then return 'both' end
+	local m = n.mode
+	if m == 'chat' or m == 'cards' or m == 'both' or m == 'off' then return m end
+	if n.overlay == false then return 'chat' end
+	return 'both'
+end
+
+function net_toast(text, opts)
+	opts = type(opts) == 'table' and opts or {}
+	local f = notify_api('toast')
+	if f then return f(text, opts) end
+	local m = notif_mode_host()
+	if opts.chat ~= false and (m == 'chat' or m == 'both') then
+		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}' .. tostring(text or ''), message_color)
+	end
+	return false
+end
+
+local function notify_progress(opts)
+	local N = MODULE.Notify
+	if type(N) ~= 'table' or type(N.progress) ~= 'function' then return false end
+	local n = settings and settings.notifications
+	local m = n and n.mode
+	if m == 'chat' or m == 'off' then return false end
+	if m == nil and n and n.overlay == false then return false end
+	return N.progress(opts) == true
+end
+
+local function notify_progress_update(key, done, label)
+	local N = MODULE.Notify
+	if type(N) == 'table' and type(N.progress_update) == 'function' then
+		return N.progress_update(key, done, label)
+	end
+	return false
+end
+
+local function notify_remove(key)
+	local N = MODULE.Notify
+	if type(N) == 'table' and type(N.remove) == 'function' then N.remove(key) end
+end
+
+function notify(key, msg, color)
+	if MODULE.Notify and type(MODULE.Notify.notify) == 'function' then
+		return MODULE.Notify.notify(key, msg, color)
+	end
+	local n = settings and settings.notifications
+	if type(n) == 'table' and n[key] == false then return false end
+	local m = notif_mode_host()
+	if (m == 'chat' or m == 'both') and type(sampAddChatMessage) == 'function' then
+		pcall(sampAddChatMessage, msg, color or message_color)
+	end
+	return true
+end
+-----------------------------------------------[ CHAT ]---------------------------------------------
+CHAT_PREFIX = settings.ui.chat_prefix or 'Arizona Helper'
+function apply_binder_tags(text)
+	text = tostring(text or '')
+	local tags = MODULE and MODULE.Binder and MODULE.Binder.tag
+	if type(tags) ~= 'table' then return text end
+	return (text:gsub('{([%w_]+)}', function(key)
+		local fn = tags[key]
+		if type(fn) == 'function' then
+			local ok, res = pcall(fn)
+			if ok then return tostring(res or '') end
+		end
+		return '{' .. key .. '}'
+	end))
+end
+FIRE_REPORT_EVENTS = {
+	{ key = 'togo',      label = 'Выезд на пожар' },
+	{ key = 'here',      label = 'Прибытие на пожар' },
+	{ key = 'fire',      label = 'Ликвидация очагов' },
+	{ key = 'stretcher', label = 'Носилки' },
+	{ key = 'npc_save',  label = 'Помощь пострадавшему' },
+	{ key = 'file_end',  label = 'Полная ликвидация' },
+	{ key = 'tent',      label = 'Сбор палатки' },
+}
+
+MISC_REPORT_EVENTS = {
+	{ key = 'arrest',     label = 'Доклад после ареста' },
+	{ key = 'su_request', label = 'Запрос розыска' },
+	{ key = 'code0',      label = 'Доклад CODE 0' },
+}
+
+REPORT_STAGE_DEFAULTS = {
+	post = {
+		start  = '/r Докладывает {nick}. Заступаю на пост {post}, состояние {code}.',
+		report = '/r Докладывает {nick}. Пост: {post}, состояние {code}.&/r Нахожусь на посту уже {time}.',
+		['end'] = '/r {nick} на CONTROL. Пост: {post}, состояние {code}.&/r Освобождаю пост! Простоял{sex} на посту: {time}.',
+	},
+	patrool = {
+		start  = '/r {nick} на CONTROL.&/r Начинаю патруль, нахожусь в районе {area} ({square}).&/r Занимаю маркировку {mark}{units_report}, состояние {code}.',
+		report = '/r Патрулирую уже {time}{units_report}, состояние {code}.',
+		['end'] = '/r {nick} на CONTROL.&/r Завершаю патруль, освобождаю маркировку {mark}, состояние {code}.&/r Патрулировал{sex} {time}.',
+	},
+	fires = {
+		togo      = '/r Докладывает {nick}, выехал{sex} на {fire_location} {fire_lvl} степени опасности',
+		here      = '/r Докладывает {nick}, прибыл{sex} на место пожара {fire_lvl} степени опасности!',
+		fire      = '/r Докладывает {nick}, все очаги возгорания пожара {fire_lvl} степени опасности ликвидированы!',
+		stretcher = '/r Докладывает {nick}, погрузил{sex} пострадавшего на носилки, отношу в палатку.',
+		npc_save  = '/r Докладывает {nick}, пострадавшему успешно оказана помощь!',
+		file_end  = '/r Докладывает {nick}, пожар {fire_lvl} степени опасности полностью устранён!',
+		tent      = '/r Докладывает {nick}, убрал{sex} палатку с места происшествия.',
+	},
+	misc = {
+		arrest     = '/r Докладывает {nick}. Мною был арестован и доставлен в КПЗ гражданин {arrest_nick} на срок: {arrest_time} мин.',
+		su_request = '/r Прошу обьявить в розыск {stars} степени дело N{id}. Причина: {reason}',
+		code0      = '/r {nick} на CONTROL. {attack_verb} в районе {area} ({square}), состояние CODE 0!&/rb Нападающий: {attacker}[{attacker_id}], он(-а) использует {weapon}!',
+	},
+}
+
+function report_default_text(kind, stage)
+	local t = REPORT_STAGE_DEFAULTS[kind]
+	if type(t) ~= 'table' then return '' end
+	return tostring(t[stage or 'report'] or '')
+end
+
+function report_stage_active_key(stage)
+	if stage == 'start' then return 'active_start' end
+	if stage == 'end' then return 'active_end' end
+	return 'active'
+end
+
+function fd_doklad_on(key)
+	if not settings.fd or settings.fd.auto_doklad == false then return false end
+	if type(settings.fd.doklads) ~= 'table' then return false end
+	return settings.fd.doklads[key] ~= false
+end
+
+function report_misc_available()
+	return isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') or isMode('gov')
+end
+
+function misc_event_enabled(kind, s)
+	if kind ~= 'misc' then return true end
+	if s == 'code0' then
+		if isMode('army') or isMode('prison') then return settings.md.auto_doklad_damage ~= false end
+		return settings.mj.auto_doklad_damage ~= false
+	elseif s == 'arrest' then
+		return settings.mj.auto_doklad_arrest ~= false
+	elseif s == 'su_request' then
+		return settings.mj.auto_su ~= false
+	end
+	return true
+end
+
+function open_report_editor(kind, stage_key)
+	MODULE.ReportEditor = MODULE.ReportEditor or {}
+	local ed = MODULE.ReportEditor
+	ed.kind = kind
+	ed.sel_type = 'builtin'
+	ed.sel = 0
+	if stage_key then
+		if kind == 'fires' or kind == 'misc' then ed.bevent = stage_key else ed.bstage = stage_key end
+	end
+	ed.want_open = true
+	ed.want_load = true
+end
+
+function report_build_context(kind, extra)
+	local t = MODULE.Binder.tag
+	local ok, ctx = pcall(function()
+		local units = t.get_car_units()
+		return {
+			nick = t.my_doklad_nick(),
+			post = (kind == 'post') and t.get_post_name() or '',
+			code = (kind == 'post') and t.get_post_code() or t.get_patrool_code(),
+			time = (kind == 'post') and t.get_post_format_time() or t.get_patrool_format_time(),
+			units = units,
+			units_report = (units ~= '' and units ~= 'Нету') and (' в составе юнита ' .. units) or '',
+			mark = t.get_patrool_mark(),
+			area = t.get_area(),
+			square = t.get_square(),
+			sex = t.sex(),
+			fire_location = tostring(MODULE.Fires.location or 'пожар'),
+			fire_lvl = tostring(MODULE.Fires.lvl or '-1'),
+		}
+	end)
+	if not ok or type(ctx) ~= 'table' then ctx = {} end
+	if type(extra) == 'table' then
+		for k, v in pairs(extra) do ctx[k] = v end
+	end
+	return ctx
+end
+
+function report_resolve_line(line, ctx)
+	if type(ctx) ~= 'table' then ctx = {} end
+	local rendered = (tostring(line):gsub('{([%w_]+)}', function(k)
+		local v = ctx[k]
+		if v ~= nil then return tostring(v) end
+		return '{' .. k .. '}'
+	end))
+	local ok, res = pcall(apply_binder_tags, rendered)
+	if ok and type(res) == 'string' then rendered = res end
+	return rendered
+end
+
+function send_misc_report(key, extra)
+	return report_send('misc', key, extra)
+end
+
+function report_cfg(kind)
+	settings.reports = settings.reports or {}
+	local r = settings.reports[kind]
+	if type(r) ~= 'table' then
+		r = { active = 0, items = {} }
+		settings.reports[kind] = r
+	end
+	r.items = r.items or {}
+	if kind == 'fires' or kind == 'misc' then
+		r.active = type(r.active) == 'table' and r.active or {}
+		r.builtin = type(r.builtin) == 'table' and r.builtin or {}
+		if kind == 'misc' then
+			for _, ev in ipairs(MISC_REPORT_EVENTS) do
+				if type(r[ev.key]) == 'string' then
+					r.builtin[ev.key] = r[ev.key]
+					r[ev.key] = nil
+				end
+			end
+		end
+	else
+		r.active = tonumber(r.active) or 0
+		r.active_start = tonumber(r.active_start) or 0
+		r.active_end = tonumber(r.active_end) or 0
+	end
+	return r
+end
+
+function report_active_text(kind, stage)
+	local r = report_cfg(kind)
+	stage = stage or 'report'
+	if kind == 'fires' or kind == 'misc' then
+		local act = tonumber((r.active or {})[stage]) or 0
+		local item = act > 0 and (r.items or {})[act] or nil
+		if item and type(item.text) == 'string' and item.text ~= '' and (item.stage or stage) == stage then
+			return item.text
+		end
+		local ov = (r.builtin or {})[stage]
+		if type(ov) == 'string' and ov ~= '' then return ov end
+		return report_default_text(kind, stage)
+	end
+	local act = tonumber(r[report_stage_active_key(stage)]) or 0
+	local item = act > 0 and (r.items or {})[act] or nil
+	if item and type(item.text) == 'string' and item.text ~= '' and (item.stage or 'report') == stage then
+		return item.text
+	end
+	local ovkey = (stage == 'start') and 'builtin_start' or (stage == 'end') and 'builtin_end' or 'builtin_text'
+	local ov = r[ovkey]
+	if type(ov) == 'string' and ov ~= '' then return ov end
+	return report_default_text(kind, stage)
+end
+
+function report_send(kind, stage, extra)
+	local text = report_active_text(kind, stage)
+	if not text or text == '' then return false end
+	local ctx = report_build_context(kind, extra)
+	local actions = {}
+	for raw in text:gmatch('[^&\r\n]+') do
+		local line = raw:match('^%s*(.-)%s*$')
+		if line ~= '' then
+			local wait_ms = line:match('^{wait%((%d+)%)%}$')
+			if line == '{screenshot}' then
+				actions[#actions + 1] = { t = 'shot' }
+			elseif wait_ms then
+				actions[#actions + 1] = { t = 'wait', ms = tonumber(wait_ms) or 0 }
+			elseif line ~= '{pause}' then
+				local resolved = report_resolve_line(line, ctx)
+				if MODULE.DEBUG then
+					sampAddChatMessage('[ReportSend] {ffffff}' .. resolved, message_color)
+				end
+				actions[#actions + 1] = { t = 'chat', s = resolved }
+			end
+		end
+	end
+	if #actions == 0 then return false end
+	local cd_ms = math.floor((tonumber(settings.general.report_cd_sec) or 3) * 1000)
+	MODULE.Binder.state.isActive = true
+	lua_thread.create(function()
+		local sent = 0
+		for _, a in ipairs(actions) do
+			if MODULE.Binder.state.isStop then break end
+			if a.t == 'shot' then
+				pcall(save_screenshot)
+			elseif a.t == 'wait' then
+				wait(a.ms or 0)
+			else
+				if sent > 0 then wait(cd_ms) end
+				if MODULE.Binder.state.isStop then break end
+				sent = sent + 1
+				sampSendChat(a.s)
+			end
+		end
+		MODULE.Binder.state.isActive = false
+		MODULE.Binder.state.isStop = false
+	end)
+	return true
+end
 ---------------------------------------------[ TERMS GATE ]------------------------------------------
 local TERMS_VERSION = 3
 local terms_gate = false
@@ -4134,7 +5321,7 @@ function processWeaponChange(oldGun, nowGun)
 	if not isExistsWeapon(oldGun) then handleNewWeapon(oldGun) end
 	if not isExistsWeapon(nowGun) then handleNewWeapon(nowGun) end
     if not modules.weapon.data.gunActions.off[oldGun] or not modules.weapon.data.gunActions.on[nowGun] then
-        sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Инициализация оружия...', message_color)
+        notify('weapon', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Инициализация оружия...', message_color)
 		initialize_weapon()
 		return
     end
@@ -4189,7 +5376,7 @@ function cruise_deactivate(reason)
         local ok, car = pcall(storeCarCharIsInNoSave, PLAYER_PED)
         if ok and car then pcall(taskWarpCharIntoCarAsDriver, PLAYER_PED, car) end
     end
-    if was_active and reason and reason ~= '' then notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff} ' .. reason, message_color) end
+    if was_active and reason and reason ~= '' then notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}' .. reason, message_color) end
     return was_active
 end
 ------------------------------------------------[ VERIABLES ]---------------------------------------
@@ -4305,11 +5492,13 @@ local function sobes_say(text, cd)
 		end
 	end)
 end
+_G.AHM_NO_UI = true
 --------------------------------------------[ FUNCTION ]---------------------------------------
 function main()
     if not isSampLoaded() or not isSampfuncsLoaded() then return end
     while not isSampAvailable() do wait(0) end
-    
+	if type(logo_prewarm) == 'function' then pcall(logo_prewarm) end
+
     require_terms()
 
     local start_check_update = os.clock()
@@ -4350,37 +5539,6 @@ function main()
 			settime    = { cd = '_cd_t', lock = 'locked_time',    max = 'MAX_TIME',    def_max = 23, what = 'времени', msg = 'Установлено время: ',  unit = ' ч.' },
 			setweather = { cd = '_cd_w', lock = 'locked_weather', max = 'MAX_WEATHER', def_max = 45, what = 'погоды',  msg = 'Установлена погода: ', unit = '' }
 		}
-		local function make_handler(cmd, cfg)
-			return function(arg)
-				local wt = MODULE.WeatherTime
-				if not wt or settings.general.wt_enable ~= true then
-					notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}Функция отключена. Включите "Смена времени и погоды" в Ассистенте.', message_color)
-					return
-				end
-				if wt[cfg.lock] then
-					notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}Сначала выключите фиксацию ' .. cfg.what .. '.', message_color)
-					return
-				end
-				local maxv = tonumber(wt[cfg.max]) or cfg.def_max
-				local v = tonumber(arg)
-				if not v or v < 0 or v > maxv or v ~= math.floor(v) then
-					notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. (message_color_hex or '{FFFFFF}') .. '/' .. cmd .. ' [0-' .. maxv .. ']', message_color)
-					return
-				end
-				local now = os.clock()
-				if now - (wt[cfg.cd] or 0) < 0.5 then return end
-				wt[cfg.cd] = now
-				local ok
-				if cmd == 'settime' then ok = wt.set_time(v) else ok = wt.set_weather(v) end
-				if ok then
-					notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}' .. cfg.msg .. (message_color_hex or '{FFFFFF}') .. v .. cfg.unit, message_color)
-				end
-			end
-		end
-		for cmd, cfg in pairs(wt_cfg) do
-			pcall(sampUnregisterChatCommand, cmd)
-			sampRegisterChatCommand(cmd, make_handler(cmd, cfg))
-		end
 	else
 		MODULE.WeatherTime = nil
 		print('Не удалось загрузить lib/arizona_weather_and_time.lua')
@@ -4397,6 +5555,7 @@ function main()
             edgo_setup({
                 u8 = u8, ffi = ffi, MODULE = MODULE,
                 settings = settings, modules = modules,
+                notify = notify,
             })
         else
             print('Не удалось загрузить lib/edgo.lua: ' .. tostring(edgo_setup))
@@ -4407,6 +5566,7 @@ function main()
         repeat wait(0) until sampIsLocalPlayerSpawned()
         MODULE.Initial.Window[0] = true
         if hotkey_ok then loadHotkeys() end
+    if type(sync_camhack_settings) == 'function' then pcall(sync_camhack_settings) end
         
         lua_thread.create(function()
             while not is_account_fully_setup() do
@@ -4419,8 +5579,10 @@ function main()
         return
     end
 
+	initialize_notify()
     initialize_commands()
     initialize_vehicles()
+    import_server_weapons()
     initialize_weapon()
     
     if IS_MOBILE then render_buttons() end
@@ -4432,6 +5594,27 @@ function main()
     
     welcome_message()
     
+    lua_thread.create(function()
+        while true do
+            wait(1000)
+            local az = MODULE.AutoZ
+            if not az or not az.target_id or not (settings.mj and settings.mj.auto_z_info) then
+                if az then az.target_id = nil; az.expires_at = 0 end
+            elseif os.time() >= (az.expires_at or 0) then
+                local target = az.target_id
+                local nick = sampGetPlayerNickname(target) or ("ID " .. tostring(target))
+                notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}Метка /z на ' .. nick .. ' истекла.', message_color)
+                local res, handle = sampGetCharHandleBySampPlayerId(target)
+                if sampIsPlayerConnected(target) and res and doesCharExist(handle) then
+                    sampSendChat('/z ' .. target)
+                    az.expires_at = os.time() + (tonumber(settings.mj.z_info_duration) or 60)
+                else
+                    az.target_id = nil; az.expires_at = 0
+                end
+            end
+        end
+    end)
+
     function update_lssd_patrol_settings()
         local rank_num = modules.player.data.fraction_rank_number or 1
         local prefix = rank_num >= 9 and 'US' or rank_num >= 7 and 'C' or rank_num == 6 and 'L' or rank_num == 5 and 'D' or rank_num == 4 and 'S' or ''
@@ -4442,86 +5625,22 @@ function main()
         MODULE.Patrool.mark = prefix .. num
     end
 
-    local function report_active_text(kind)
-        local r = report_cfg(kind)
-        local idx = tonumber(r.active) or 0
-        local item = idx > 0 and r.items[idx] or nil
-        if item and type(item.text) == 'string' and item.text ~= '' then return item.text end
-        return nil
-    end
-
-    local function report_context(kind)
-        local t = MODULE.Binder.tag
-        return {
-            nick = t.my_doklad_nick(),
-            post = kind == 'post' and t.get_post_name() or '',
-            code = kind == 'post' and t.get_post_code() or t.get_patrool_code(),
-            time = kind == 'post' and t.get_post_format_time() or t.get_patrool_format_time(),
-            units = t.get_car_units(),
-            mark = t.get_patrool_mark(),
-            area = t.get_area(),
-            square = t.get_square(),
-        }
-    end
-
-    local function report_render(kind)
-        local text = report_active_text(kind)
-        if not text then return nil end
-        local ctx = report_context(kind)
-        return (text:gsub('{([%w_]+)}', function(k)
-            local v = ctx[k]
-            return v ~= nil and tostring(v) or ('{' .. k .. '}')
-        end))
-    end
-
-    function report_send(kind)
-        local text = report_render(kind)
-        if not text or text == '' then return false end
-        local out = {}
-        for line in text:gmatch('[^&\r\n]+') do
-            line = line:gsub('^%s+', ''):gsub('%s+$', '')
-            if line ~= '' then
-                line = apply_binder_tags(line)
-                if line:sub(1, 1) ~= '/' then line = '/r ' .. line end
-                out[#out + 1] = line
-            end
-        end
-        if #out == 0 then return false end
-        if #out == 1 then
-            sampSendChat(out[1])
-        else
-            lua_thread.create(function()
-                for i, line in ipairs(out) do
-                    if i > 1 then wait(math.floor((tonumber(settings.general.report_cd_sec) or 3) * 1000)) end
-                    sampSendChat(line)
-                end
-            end)
-        end
-        return true
-    end
-
-    function report_send_post_fallback()
-        sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. '. Пост: ' .. MODULE.Binder.tag.get_post_name() .. ', состояние ' .. MODULE.Binder.tag.get_post_code())
-        wait(1500)
-        sampSendChat('/r Нахожусь на посту уже ' .. MODULE.Binder.tag.get_post_format_time())
-    end
-
-    function report_send_patrool_fallback()
-        if MODULE.Binder.tag.get_car_units() ~= 'Нету' then
-            sampSendChat('/r Патрулирую уже ' .. MODULE.Binder.tag.get_patrool_format_time() .. ' в составе юнита ' .. MODULE.Binder.tag.get_car_units() .. ', состояние ' .. u8(MODULE.Binder.tag.get_patrool_code()) .. '.')
-        else
-            sampSendChat('/r Патрулирую уже ' .. MODULE.Binder.tag.get_patrool_format_time() .. ', состояние ' .. u8(MODULE.Binder.tag.get_patrool_code()) .. '.')
-        end
-    end
-
-    lua_thread.create(function()
-        while true do
-            wait(1000)
-            if MODULE.Update and MODULE.Update.pending_show and not MODULE.Update.Window[0] then
-                MODULE.Update.show_notice()
-            end
-        end
-    end)
+	lua_thread.create(function()
+		while true do
+			wait(250)
+			if MODULE.Update then
+				if MODULE.Update.reload_at and os.clock() >= MODULE.Update.reload_at then
+					MODULE.Update.reload_at = nil
+					reload_script = true
+					thisScript():reload()
+					return
+				end
+				if MODULE.Update.pending_show and not MODULE.Update.Window[0] then
+					MODULE.Update.show_notice()
+				end
+			end
+		end
+	end)
 
     lua_thread.create(function()
         while true do
@@ -4539,6 +5658,28 @@ function main()
             end
         end
     end)
+
+	lua_thread.create(function()
+		while true do
+			wait(250)
+			local Z = MODULE.Zeks
+			if type(Z) == 'table' and Z.checker and Z.scan_deadline and os.time() >= Z.scan_deadline then
+				Z.checker = false
+				Z.scan_deadline = nil
+				notify_remove('zeks_scan')
+				net_toast('Сервер не ответил на /' .. tostring(get_custom_cmd('zeks')) .. '. Попробуйте ещё раз.', { tone = 'warn', title = 'Заключенные', icon = 'HOURGLASS_END', sound = true })
+			end
+			wait(100)
+			local at = MODULE.Main._device_apply_at
+			if at and os.time() >= at then
+				MODULE.Main._device_apply_at = nil
+				local n = MODULE.Network
+				if type(n) == 'table' and type(n.set_disabled) == 'function' then
+					pcall(n.set_disabled, settings.general.disable_device_data == true)
+				end
+			end
+		end
+	end)
 
     lua_thread.create(function()
         while true do
@@ -4563,7 +5704,7 @@ function main()
 
     lua_thread.create(function()
         while true do
-            if settings.general.auto_clicker and MODULE.AutoClicker and MODULE.AutoClicker.active then
+            if (settings.general.auto_clicker or (isMode('ins') and (settings.ins.auto_find_game or settings.ins.auto_clicker_step3))) and MODULE.AutoClicker and MODULE.AutoClicker.active then
                 wait(settings.general.clicker_delay)
                 local command = "clickMinigame"
                 local bs = raknetNewBitStream()
@@ -4583,14 +5724,16 @@ function main()
     lua_thread.create(function()
         while true do
             local md = modules.members and modules.members.data
-            local period = md and md.update_period or 3
+            local premium_auto = settings.vip and settings.vip.auto_update_members
+            local period = premium_auto and 5 or (md and md.update_period or 3)
             wait(period * 1000)
-            if MODULE.Members and MODULE.Members.Window[0]
-               and md and md.auto_update
-               and MODULE.Members.upd and MODULE.Members.upd.check
+            if MODULE.Members and (MODULE.Members.Window[0] or premium_auto)
+               and md and (premium_auto or md.auto_update)
+               and (premium_auto or (MODULE.Members.upd and MODULE.Members.upd.check))
                and not MODULE.Members.info.check
                and not (MODULE.Members.flood_suppress_until and MODULE.Members.flood_suppress_until > 0 and os.time() <= MODULE.Members.flood_suppress_until)
                and not MODULE.Binder.state.isActive then
+                MODULE.Members.open_requested = false
                 MODULE.Members.new = {}
                 MODULE.Members.info.check = true
                 MODULE.Members.flood_suppress_until = os.time() + 3
@@ -4703,16 +5846,34 @@ function main()
                 tick = 0
                 if dirty then
                     dirty = false
-                    save_module('accounts')
+                    save_module('accounts', true)
                 end
             end
         end
     end)
 
 	while true do
-        wait(0)
-        
-         if IS_MOBILE and settings.general.mobile_fastmenu_button then
+		wait(0)
+		if MODULE.AutoDoor and MODULE.AutoDoor.tick then
+			local ok_ad, err_ad = pcall(MODULE.AutoDoor.tick)
+			if not ok_ad then print('ошибка AutoDoor: ' .. tostring(err_ad)) end
+		end
+		if _G.__ah_handler_updated then
+			if not MODULE.Main._handler_reload_at then
+				MODULE.Main._handler_reload_at = os.time() + 3
+				local card = notify_progress({key = 'ahm_handler_reload', title = 'Обработчик ошибок обновлён', icon = 'ARROWS_ROTATE', label = 'Перезагрузка скриптов', indeterminate = true, until_ts = MODULE.Main._handler_reload_at,})
+				if not card then
+					notify('libs', '[' .. CHAT_PREFIX .. '] {ffffff}Обработчик ошибок обновлён. Скрипты перезагрузятся через 3 секунды, игра не закроется.', message_color)
+				end
+			end
+			if os.time() >= MODULE.Main._handler_reload_at then
+				MODULE.Main._handler_reload_at, _G.__ah_handler_updated = nil, nil
+				notify_remove('ahm_handler_reload')
+				_G.__ah_planned_reload = true
+				pcall(reloadScripts)
+			end
+		end
+		if IS_MOBILE and settings.general.mobile_fastmenu_button then
             local now_fm = os.clock()
             if not MODULE.FastMenuButton._last_check or now_fm - MODULE.FastMenuButton._last_check >= 0.5 then
                 MODULE.FastMenuButton._last_check = now_fm
@@ -4725,26 +5886,24 @@ function main()
             end
         end
 
+        if MODULE.CamHackLib and MODULE.CamHackLib.fov_tick then MODULE.CamHackLib.fov_tick() end
+        if settings.general.camhack and type(camhack_tick) == 'function' then camhack_tick() end
+
         if MODULE.Post.active then
-            MODULE.Post.time = os.difftime(os.time(), MODULE.Post.start_time)
-            if settings.general.auto_doklad_post and not MODULE.Post.process_doklad then
+            local now = os.time()
+            MODULE.Post.time = os.difftime(now, MODULE.Post.start_time)
+            if settings.general.auto_doklad_post and not MODULE.Binder.state.isActive then
                 local period_sec = math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
                 local ad = MODULE.Post.auto_doklad
+                local base = tonumber(MODULE.Post.start_time) or now
+                if base <= 0 or base > now then base = now end
                 if not ad.next_at then
-                    local next_at = MODULE.Post.start_time + period_sec
-                    while next_at <= os.time() do next_at = next_at + period_sec end
-                    ad.next_at = next_at
+                    ad.next_at = base + (math.floor((now - base) / period_sec) + 1) * period_sec
                 end
-                if os.time() >= ad.next_at then
+                if now >= ad.next_at then
                     ad.next_at = ad.next_at + period_sec
-                    if ad.next_at <= os.time() then ad.next_at = os.time() + period_sec end
-                    MODULE.Post.process_doklad = true
-                    lua_thread.create(function()
-                        MODULE.Binder.state.isActive = true
-                        if not report_send('post') then report_send_post_fallback() end
-                        MODULE.Binder.state.isActive = false
-                        MODULE.Post.process_doklad = false
-                    end)
+                    if ad.next_at <= now then ad.next_at = now + period_sec end
+                    report_send('post', 'report')
                 end
             end
         else
@@ -4755,6 +5914,7 @@ function main()
             local cd = modules.crosshair.data
             local nm, sz = cd.font_name or 'Arial', cd.font_size or 15
             if not _G.__crosshair_font or _G.__crosshair_font_nm ~= nm or _G.__crosshair_font_sz ~= sz then
+                if _G.__crosshair_font then renderFreeFont(_G.__crosshair_font) end
                 _G.__crosshair_font, _G.__crosshair_font_nm, _G.__crosshair_font_sz = renderCreateFont(nm, sz, 1), nm, sz
             end
             local sx, sy = convertGameScreenCoordsToWindowScreenCoords(IS_MOBILE and 332.4 or 339.5, IS_MOBILE and 194.6 or 179.2)
@@ -4775,7 +5935,7 @@ function main()
                             if w.id == wid and w.range then weapon_range = tonumber(w.range); break end
                         end
                     end
-                    MODULE.Crosshair.currentWeaponRange = weapon_range + (cd.is_legendary_stripe and 8 or 0)
+                    MODULE.Crosshair.currentWeaponRange = (tonumber(weapon_range) or 0) + (cd.is_legendary_stripe and 8 or 0)
                     enemy = MODULE.Crosshair.distance <= MODULE.Crosshair.currentWeaponRange
                     if cd.show_weapon_range and _G.__crosshair_font then
                         local rgb = enemy and (cd.distance_color_in or {0,255,0}) or (cd.distance_color_out or {255,0,0})
@@ -4795,32 +5955,24 @@ function main()
         end
 
         if MODULE.Patrool.active then
-            MODULE.Patrool.time = os.difftime(os.time(), MODULE.Patrool.start_time)
-            if settings.mj.auto_doklad_patrool
+            local now = os.time()
+            MODULE.Patrool.time = os.difftime(now, MODULE.Patrool.start_time)
+            if (((isMode('police') or isMode('fbi')) and settings.mj.auto_doklad_patrool) or ((isMode('army') or isMode('prison')) and settings.md.auto_doklad_patrool))
                and MODULE.Patrool.patrol_type == 2
-               and not MODULE.Patrool.process_doklad then
+               and not MODULE.Binder.state.isActive then
                 local period_sec = math.max(60, (tonumber(settings.mj.patrool_doklad_period) or 5) * 60)
                 local ad = MODULE.Patrool.auto_doklad
+                local base = tonumber(MODULE.Patrool.start_time) or now
+                if base <= 0 or base > now then base = now end
                 if not ad.next_at then
-                    local next_at = MODULE.Patrool.start_time + period_sec
-                    while next_at <= os.time() do next_at = next_at + period_sec end
-                    ad.next_at = next_at
+                    ad.next_at = base + (math.floor((now - base) / period_sec) + 1) * period_sec
                 end
-                if os.time() >= ad.next_at then
+                if now >= ad.next_at then
                     ad.next_at = ad.next_at + period_sec
-                    if ad.next_at <= os.time() then ad.next_at = os.time() + period_sec end
-                    MODULE.Patrool.process_doklad = true
-                    lua_thread.create(function()
-                        MODULE.Binder.state.isActive = true
-                        sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL.')
-                        wait(1500)
-                        sampSendChat('/r Продолжаю патруль, нахожусь в районе ' .. MODULE.Binder.tag.get_area() .. ' (' .. MODULE.Binder.tag.get_square() .. ').')
-                        wait(1500)
-                        if not report_send('patrool') then report_send_patrool_fallback() end
-                        MODULE.Binder.state.isActive = false
-                        MODULE.Patrool.process_doklad = false
-                        MODULE.Patrool.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.mj.patrool_doklad_period) or 5) * 60)
-                    end)
+                    if ad.next_at <= now then ad.next_at = now + period_sec end
+                    if not report_send('patrool', 'report') then
+                        lua_thread.create(report_send_patrool_fallback)
+                    end
                 end
             end
         else
@@ -4837,7 +5989,7 @@ function main()
                     elseif current ~= MODULE.Patrool._lastSiren then
                         MODULE.Patrool._lastSiren = current
                         local newCode = current and {'CODE 3', 4} or {'CODE 4', 5}
-                        sampAddChatMessage("[" .. CHAT_PREFIX .. " | Ассистент] {ffffff}Проблесковые маячки " .. (current and "активированы (CODE 3)." or "деактивированы (CODE 4)."), message_color)
+                        notify('patrool', "[" .. CHAT_PREFIX .. " | Ассистент] {ffffff}Проблесковые маячки " .. (current and "активированы (CODE 3)." or "деактивированы (CODE 4)."), message_color)
                         MODULE.Patrool.ComboCode[0] = newCode[2]
                         MODULE.Patrool.code = newCode[1]
                     end
@@ -4891,7 +6043,7 @@ function main()
                 cc.point = {x = x, y = y, z = z}
                 cc.wait_point = false
                 cc.drive_type = _drive
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Координаты цели получены, маршрут строится.', message_color)
+                notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Координаты цели получены, маршрут строится.', message_color)
                 while isGamePaused() or isPauseMenuActive() do wait(0) end
                 lua_thread.create(function()
                     sampSendChat('/me включает в своём т/с адаптивный круиз-контроль и настраивает GPS-навигатор.')
@@ -4915,7 +6067,9 @@ function main()
             elseif cc.pursuit_active then
                 local ok, bx, by, bz = getTargetBlipCoordinates()
                 if not ok then
-                    cruise_deactivate('Метка цели потеряна, преследование остановлено.')
+                    if os.clock() - (cc.pursuit_since or 0) > 6 then
+                        cruise_deactivate('Метка цели потеряна, преследование остановлено.')
+                    end
                 else
                     cc.point = {x = bx, y = by, z = bz}
                     local now = os.clock()
@@ -4969,25 +6123,36 @@ function main()
     end
 end
 function welcome_message()
-    if _G.__ah_silent_boot then _G.__ah_silent_boot = false return end
-	if not sampIsLocalPlayerSpawned() then 
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для завершения загрузки хелпера войдите на сервер.', message_color)
+	local quiet = (_G.__ah_handler_updated == true) or (_G.__ah_silent_boot == true)
+	_G.__ah_silent_boot = false
+	if not sampIsLocalPlayerSpawned() then
+		if not quiet then
+			net_toast('Для завершения загрузки хелпера войдите на сервер.', { tone = 'warn', title = 'Загрузка', ttl = 10 })
+		end
 		repeat wait(0) until sampIsLocalPlayerSpawned()
 	end
-    if MODULE.Network and type(MODULE.Network.fetch_crowns) == 'function' then
-        MODULE.Network.last_fetch_crowns = 0
-        pcall(MODULE.Network.fetch_crowns)
-    end
-	sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Загрузка хелпера успешно завершена!', message_color)
-	show_notify('info', 'Arizona Helper', "Загрузка хелпера успешно завершена!", 3000)
+	load_network()
+	if MODULE.Network and type(MODULE.Network.fetch_crowns) == 'function' then
+		MODULE.Network.last_fetch_crowns = 0
+		MODULE.Network.fetch_crowns()
+	end
+	if not quiet then
+		net_toast('Загрузка хелпера успешно завершена!', { tone = 'ok', title = 'Arizona Helper', ttl = 5 })
+	end
 	print('Полная загрузка хелпера успешно завершена!')
-    if hotkey_ok then loadHotkeys() end
-    if hotkey_ok and settings.binds.mainmenu then
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для открытия меню хелпера нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или используйте команду ' .. message_color_hex .. '/helper', message_color)
-    else
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для открытия меню хелпера используйте команду ' .. message_color_hex .. '/helper', message_color)
-    end
-	if MODULE.Update then MODULE.Update.can_show = true MODULE.Update.show_notice() end
+	if hotkey_ok then loadHotkeys() end
+	if type(sync_camhack_settings) == 'function' then pcall(sync_camhack_settings) end
+	if not quiet then
+		if hotkey_ok and settings.binds.mainmenu then
+			net_toast('Для открытия меню нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.mainmenu) .. ' {ffffff}или /helper', { tone = 'info', title = 'Управление', icon = 'KEYBOARD', ttl = 8 })
+		else
+			net_toast('Для открытия меню используйте команду /helper', { tone = 'info', title = 'Управление', icon = 'KEYBOARD', ttl = 8 })
+		end
+	end
+	if MODULE.Update then
+		MODULE.Update.can_show = true
+		if not quiet then MODULE.Update.show_notice() end
+	end
 	if IS_MOBILE and modules.player.data.nick ~= '' then
 		CHECK_ID = true
 		sampSendChat('/id ' .. modules.player.data.nick)
@@ -5008,22 +6173,22 @@ function run_command_lines(chat_cmd, cmd_arg, cmd_text, cmd_waiting, args)
 		end
 		if cmd_arg == '{arg}' then
 			if args and args ~= '' then modifiedText = modifiedText:gsub('{arg}', function() return args end); arg_check = true
-			else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [любое значение]', message_color); play_sound() end
+			else net_toast('Используйте /' .. chat_cmd .. ' [значение]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
 		elseif cmd_arg == '{id}' then
 			if isParamSampID(args) then id = tonumber(args); apply_nick_formats(id); modifiedText = modifiedText:gsub('%{id%}', id or ""); arg_check = true
-			else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [ID игрока]', message_color); play_sound() end
+			else net_toast('Используйте /' .. chat_cmd .. ' [ID игрока]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
 		elseif cmd_arg == '{id} {arg}' then
 			if args and args ~= '' then
 				id, arg = args:match('(%d+) (.+)')
 				if isParamSampID(id) and arg then id = tonumber(id); apply_nick_formats(id); modifiedText = modifiedText:gsub('%{id%}', id or ""); modifiedText = modifiedText:gsub('%{arg%}', function() return arg end); arg_check = true
-				else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [ID игрока] [любое значение]', message_color); play_sound() end
-			else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [ID игрока] [любое значение]', message_color); play_sound() end
+				else net_toast('Используйте /' .. chat_cmd .. ' [ID] [значение]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
+			else net_toast('Используйте /' .. chat_cmd .. ' [ID] [значение]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
 		elseif cmd_arg == '{id} {number} {arg}' then
 			if args and args ~= '' then
 				id, number, arg = args:match('(%d+) (%d+) (.+)')
 				if isParamSampID(id) and number and arg then id = tonumber(id) apply_nick_formats(id) modifiedText = modifiedText:gsub('%{id%}', id or "") modifiedText = modifiedText:gsub('%{number%}', number or "") modifiedText = modifiedText:gsub('%{arg%}', function() return arg end) arg_check = true
-				else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [ID игрока] [любое число] [любое значение]', message_color) play_sound() end
-			else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. chat_cmd .. ' [ID игрока] [любое число] [любое значение]', message_color) play_sound() end		
+				else net_toast('Используйте /' .. chat_cmd .. ' [ID] [число] [значение]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
+			else net_toast('Используйте /' .. chat_cmd .. ' [ID] [число] [значение]', { tone = 'warn', title = 'Ошибка аргумента', icon = 'TRIANGLE_EXCLAMATION', sound = true }) end
 		elseif cmd_arg == '' then
 			arg_check = true
 		end
@@ -5039,28 +6204,30 @@ function run_command_lines(chat_cmd, cmd_arg, cmd_text, cmd_waiting, args)
 						if MODULE.Binder.state.isStop then
 							MODULE.Binder.state.isStop = false; MODULE.Binder.state.isActive = false
 							if IS_MOBILE and settings.general.mobile_stop_button then MODULE.CommandStop.Window[0] = false end
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка команды /' .. chat_cmd .. " успешно остановлена!", message_color); break
+							net_toast('Отыгровка /' .. chat_cmd .. ' остановлена!', { tone = 'err', title = 'Стоп', icon = 'CIRCLE_STOP' }); break
 						elseif line == "{pause}" then
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда /' .. chat_cmd .. ' поставлена на паузу!', message_color)
+							net_toast('Команда /' .. chat_cmd .. ' на паузе', { tone = 'warn', title = 'Пауза', icon = 'CIRCLE_PAUSE' })
 							if not IS_MOBILE then
-								if hotkey_ok and settings.binds.action then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.action) .. ' {ffffff}или вызовите курсор открыв чат (T/F6)', message_color)
-								else sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для продолжения вызовите курсор открыв чат (T/F6)', message_color) end
+								if hotkey_ok and settings.binds.action then net_toast('Нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.action) .. ' {ffffff}или откройте чат', { tone = 'info', title = 'Продолжить', icon = 'PLAY' })
+								else net_toast('Вызовите курсор (T/F6) для продолжения', { tone = 'info', title = 'Продолжить', icon = 'PLAY' }) end
 							end
 							MODULE.Binder.state.isPause = true; MODULE.CommandPause.Window[0] = true
 							while MODULE.Binder.state.isPause do wait(0) end
-							if not MODULE.Binder.state.isStop then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Продолжаю отыгровку команды /' .. chat_cmd, message_color) end
+							if not MODULE.Binder.state.isStop then net_toast('Продолжаю отыгровку команды /' .. chat_cmd, { tone = 'ok', title = 'Отыгровка', icon = 'PLAY' }) end
 						elseif line:find('{wait%((%d+)%)}') then
 							wait(tonumber(string.match(line, '{wait%((%d+)%)}')))
+                        elseif line == '{screenshot}' then save_screenshot()
 						elseif line == '{show_medcard_menu}' then ui_action = true; MODULE.MedCard.player_id = tonumber(id); MODULE.MedCard.cancel = false; MODULE.MedCard.Window[0] = true; while MODULE.MedCard.Window[0] do wait(0) end; if MODULE.MedCard.cancel then MODULE.MedCard.cancel = false; MODULE.Binder.state.isStop = true end
 						elseif line == '{show_recept_menu}' then ui_action = true; MODULE.Recept.player_id = tonumber(id); MODULE.Recept.cancel = false; MODULE.Recept.Window[0] = true; while MODULE.Recept.Window[0] do wait(0) end; if MODULE.Recept.cancel then MODULE.Recept.cancel = false; MODULE.Binder.state.isStop = true end
 						elseif line == '{show_ant_menu}' then ui_action = true; MODULE.Antibiotik.player_id = tonumber(id); MODULE.Antibiotik.cancel = false; MODULE.Antibiotik.Window[0] = true; while MODULE.Antibiotik.Window[0] do wait(0) end; if MODULE.Antibiotik.cancel then MODULE.Antibiotik.cancel = false; MODULE.Binder.state.isStop = true end
-						elseif line == '{show_rank_menu}' then ui_action = true; MODULE.GiveRank.player_id = tonumber(id); MODULE.GiveRank.cancel = false; MODULE.GiveRank.Window[0] = true; while MODULE.GiveRank.Window[0] do wait(0) end; if MODULE.GiveRank.cancel then MODULE.GiveRank.cancel = false; MODULE.Binder.state.isStop = true end
-						elseif line == '{lmenu_vc_vize}' then MODULE.LeadTools.vc_vize.player_id = tonumber(id); MODULE.LeadTools.vc_vize.bool = true; sampSendChat("/lmenu")
-						elseif line == '{give_platoon}' then MODULE.LeadTools.platoon.player_id = tonumber(id); MODULE.LeadTools.platoon.check = true; sampSendChat("/platoon")
-						elseif line:find('%{sellrank%((%d+)%)%}') then MODULE.LeadTools.sell_rank.player_id = tonumber(string.match(line, '(%d+)')); MODULE.LeadTools.sell_rank.checker = true; sampSendChat('/lmenu')
+						elseif line == '{show_rank_menu}' then if (modules.player.data.fraction_rank_number or 0) >= 9 then ui_action = true; MODULE.GiveRank.player_id = tonumber(id); MODULE.GiveRank.cancel = false; MODULE.GiveRank.Window[0] = true; while MODULE.GiveRank.Window[0] do wait(0) end; if MODULE.GiveRank.cancel then MODULE.GiveRank.cancel = false; MODULE.Binder.state.isStop = true end else net_toast('Тег {show_rank_menu} доступен с 9 ранга', { tone = 'err', title = 'Недостаточно ранга', icon = 'STAR' }) end
+						elseif line == '{lmenu_vc_vize}' then if (modules.player.data.fraction_rank_number or 0) >= 9 then MODULE.LeadTools.vc_vize.player_id = tonumber(id); MODULE.LeadTools.vc_vize.bool = true; sampSendChat("/lmenu") else net_toast('Тег {lmenu_vc_vize} доступен с 9 ранга', { tone = 'err', title = 'Недостаточно ранга', icon = 'STAR' }) end
+						elseif line == '{give_platoon}' then if (modules.player.data.fraction_rank_number or 0) >= 9 then MODULE.LeadTools.platoon.player_id = tonumber(id); MODULE.LeadTools.platoon.check = true; sampSendChat("/platoon") else net_toast('Тег {give_platoon} доступен с 9 ранга', { tone = 'err', title = 'Недостаточно ранга', icon = 'STAR' }) end
+						elseif line == '{lmenu_spcar}' then if (modules.player.data.fraction_rank_number or 0) >= 9 then MODULE.LeadTools.spawncar = true; sampSendChat('/lmenu') else net_toast('Тег {lmenu_spcar} доступен с 9 ранга', { tone = 'err', title = 'Недостаточно ранга', icon = 'STAR' }) end
+						elseif line:find('%{sellrank%((%d+)%)%}') then if (modules.player.data.fraction_rank_number or 0) >= 9 then MODULE.LeadTools.sell_rank.player_id = tonumber(string.match(line, '(%d+)')); MODULE.LeadTools.sell_rank.checker = true; sampSendChat('/lmenu') else net_toast('Тег {sellrank} доступен с 9 ранга', { tone = 'err', title = 'Недостаточно ранга', icon = 'STAR' }) end
 						elseif not MODULE.Binder.state.isStop then
 							if line_index ~= 1 and not ui_action then
-								local total_wait = cmd_waiting * 1000; local waited = 0
+								local total_wait = (tonumber(cmd_waiting) or 2) * 1000; local waited = 0
 								while waited < total_wait do
 									if MODULE.Binder.state.isStop then break end
 									if MODULE.DEBUG then local remaining = math.max(0, total_wait - waited) / 1000; printStringNow(string.format("%d/%d - %.1fs", line_index - 1, #lines, remaining), 105) end
@@ -5069,18 +6236,33 @@ function run_command_lines(chat_cmd, cmd_arg, cmd_text, cmd_waiting, args)
 							end
 							if ui_action then ui_action = false end
 							if not MODULE.Binder.state.isStop then
+								local need_shot = false
+								if line:find('{screenshot}', 1, true) then
+									need_shot = true
+									line = line:gsub('{screenshot}', '')
+								end
 								for tag, replacement in pairs(MODULE.Binder.tag) do
-									if line:find("{" .. tag .. "}") then
+									if tag ~= 'screenshot' and line:find("{" .. tag .. "}") then
 										local success, result = pcall(string.gsub, line, "{" .. tag .. "}", function() return replacement() end)
 										if success then line = result end
 									end
 								end
-								if MODULE.DEBUG then sampAddChatMessage('[SendChat] {ffffff}' .. line, message_color) end
-								sampSendChat(line)
+								line = line:gsub('^%s+', ''):gsub('%s+$', '')
+								if line ~= '' then
+									if MODULE.DEBUG then sampAddChatMessage('[SendChat] {ffffff}' .. line, message_color) end
+									sampSendChat(line)
+								end
+								if need_shot and not MODULE.Binder.state.isStop then
+									pcall(save_screenshot)
+								end
 							end
 						end
 					end
 				end)
+				if not ok then
+					print('[Binder] /' .. tostring(chat_cmd) .. ': ' .. tostring(err))
+					net_toast('Отыгровка /' .. tostring(chat_cmd) .. ' прервана ошибкой.', { tone = 'err', title = 'Отыгровка', icon = 'TRIANGLE_EXCLAMATION' })
+				end
 				MODULE.Binder.state.isActive = false
 				MODULE.Binder.state.isPause  = false
 				MODULE.Binder.state.isStop   = false
@@ -5092,7 +6274,7 @@ function run_command_lines(chat_cmd, cmd_arg, cmd_text, cmd_waiting, args)
         	MODULE.Binder.state.isActive = false
     	end
 	else
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color); play_sound()
+		net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
 	end
 end
 function register_command(chat_cmd, cmd_arg, cmd_text, cmd_waiting)
@@ -5102,12 +6284,12 @@ function register_command(chat_cmd, cmd_arg, cmd_text, cmd_waiting)
 end
 function info_stop_command()
 	if IS_MOBILE and settings.general.mobile_stop_button then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop {ffffff}или кнопку в нижней части экрана.', message_color)
+		notify('commands', '[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop {ffffff}или кнопку в нижней части экрана.', message_color)
 		MODULE.CommandStop.Window[0] = true
 	elseif hotkey_ok and settings.binds.command_stop then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop {ffffff}или нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.command_stop) .. '{ffffff}.', message_color)
+		notify('commands', '[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop {ffffff}или нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.command_stop) .. '{ffffff}.', message_color)
 	else
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop{ffffff}.', message_color)
+		notify('commands', '[' .. CHAT_PREFIX .. '] {ffffff}Для остановки отыгровки используйте команду ' .. message_color_hex .. '/stop{ffffff}.', message_color)
 	end
 end
 function find_and_use_command(cmd, cmd_arg)
@@ -5123,7 +6305,7 @@ function find_and_use_command(cmd, cmd_arg)
 			return
 		end
 	end
-	sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось найти бинд этой команды! Попробуйте сбросить настройки хелпера.', message_color)
+	notify('hotkeys', '[' .. CHAT_PREFIX .. '] {ffffff}Не удалось найти бинд этой команды! Попробуйте сбросить настройки хелпера.', message_color)
 	play_sound()
 end
 CUSTOM_CMD_HANDLERS = {}
@@ -5146,13 +6328,13 @@ function initialize_commands()
 
 CUSTOM_CMD_HANDLERS.ahm = function()
 	if settings.general.disable_device_data then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сбор данных об устройстве отключён. Чат и короны в TAB недоступны.', message_color)
+		net_toast('Сбор данных отключён. Мессенджер недоступен.', { tone = 'warn', title = 'Мессенджер', icon = 'COMMENTS', sound = true })
 		return
 	end
 	if MODULE.Network and type(MODULE.Network.toggle) == 'function' then
 		MODULE.Network.toggle()
 	else
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сетевая библиотека не загружена.', message_color)
+		net_toast('Сетевая библиотека мессенджера не загружена.', { tone = 'err', title = 'Мессенджер', icon = 'COMMENTS', sound = true })
 	end
 end
 if settings.general.ahm_enabled ~= false then
@@ -5163,7 +6345,7 @@ end
 
     CUSTOM_CMD_HANDLERS.binder = function()
         MODULE.Main.Window[0] = true
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Биндер находится во вкладке "Команды" - "RP команды".', message_color)
+        net_toast('Биндер находится во вкладке "Команды" -> "RP команды"', { tone = 'info', title = 'Биндер', icon = 'KEYBOARD' })
     end
     if is_custom_cmd_enabled('binder') then sampRegisterChatCommand(get_custom_cmd('binder'), CUSTOM_CMD_HANDLERS.binder) end
 
@@ -5178,7 +6360,7 @@ end
 				MODULE.CommandPause.Window[0] = false
 			end
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}В данный момент нет активных команд или RP-отыгровок.', message_color)
+			net_toast('Нет активных команд или RP-отыгровок.', { tone = 'warn', title = 'Стоп', icon = 'CIRCLE_STOP' })
 		end
 	end
     if is_custom_cmd_enabled('stop') then sampRegisterChatCommand(get_custom_cmd('stop'), CUSTOM_CMD_HANDLERS.stop) end
@@ -5187,7 +6369,7 @@ end
         settings.ui.dpi = 1.0
         settings.ui.auto_dpi = false
         save_settings()
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Размер интерфейса хелпера сброшен до стандартного значения. Выполняю перезапуск...', message_color)
+        net_toast('Размер интерфейса сброшен. Перезапуск...', { tone = 'ok', title = 'Интерфейс', icon = 'MAXIMIZE' })
         reload_script = true
         thisScript():reload()
     end
@@ -5222,8 +6404,8 @@ end
 	CUSTOM_CMD_HANDLERS.cruise = function()
 		local server = tonumber(getServerNumber())
 		if not (server == 0 or server < 200) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Данная функция поддерживается только на карте GTA San Andreas. Карты CRMP и Vice City не поддерживаются.', message_color)
-			play_sound(); return
+			net_toast('Круиз-контроль работает только на карте GTA San Andreas. CRMP и Vice City не поддерживаются.', { tone = 'err', title = 'Круиз-контроль', icon = 'CAR', sound = true })
+			return
 		end
 		if not settings.general.adaptive_cruise then return end
 		local cc = MODULE.Cruise
@@ -5244,14 +6426,13 @@ end
 
     CUSTOM_CMD_HANDLERS.debug = function()
         MODULE.DEBUG = not MODULE.DEBUG
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отслеживание серверных данных ' .. (MODULE.DEBUG and 'включено.' or 'выключено.'), message_color)
+        net_toast('Отслеживание серверных данных ' .. (MODULE.DEBUG and 'включено.' or 'выключено.'), { tone = MODULE.DEBUG and 'ok' or 'info', title = 'Отладка', icon = 'BUG' })
 	end
     if is_custom_cmd_enabled('debug') then sampRegisterChatCommand(get_custom_cmd('debug'), CUSTOM_CMD_HANDLERS.debug) end
 
 	local function open_orglist(kind)
 		if MODULE.Binder.state.isActive then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала завершите текущую RP-отыгровку.', message_color)
-			play_sound()
+			net_toast('Сначала завершите текущую RP-отыгровку.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
 			return
 		end
 		local md = modules.orglists.data
@@ -5283,7 +6464,7 @@ end
 			if MODULE.OrgLists.info.check and MODULE.OrgLists.info.kind == kind and MODULE.OrgLists.current_token == token then
 				MODULE.OrgLists.info.check = false
 				MODULE.OrgLists.upd.check = false
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось загрузить список /' .. kind .. '. Попробуйте еще раз.', message_color)
+				net_toast('Не удалось загрузить список /' .. kind .. '. Попробуйте ещё раз.', { tone = 'err', title = 'Списки организаций', icon = 'CROWN', sound = true })
 			end
 		end)
 	end
@@ -5299,19 +6480,20 @@ end
 					local now = os.time()
 					local cd_left = cd - (now - last)
 					if MODULE.Members.info.check then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь загрузки текущего списка сотрудников.', message_color)
+						net_toast('Дождитесь загрузки текущего списка сотрудников.', { tone = 'warn', title = 'Сотрудники', icon = 'USERS', sound = true })
 						return
 					end
 					if cd_left > 0 then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Список можно открыть через ' .. cd_left .. ' сек.', message_color)
-						play_sound()
+						net_toast('Список можно открыть через ' .. cd_left .. ' сек.', { tone = 'warn', title = 'Сотрудники', icon = 'CLOCK', sound = true })
 						return
 					end
 					if MODULE.Members.Window[0] then
 						MODULE.Members.Window[0] = false
+						MODULE.Members.open_requested = false
 						MODULE.Members.upd.check = false
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Меню списка сотрудников закрыто!', message_color)
+						net_toast('Меню списка сотрудников закрыто.', { tone = 'info', title = 'Сотрудники', icon = 'USERS' })
 					else
+						MODULE.Members.open_requested = true
 						MODULE.Members.new = {}
 						MODULE.Members.info.check = true
 						MODULE.Members.upd.check = true
@@ -5328,8 +6510,7 @@ end
 					sampSendChat("/members")
 				end
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-				play_sound()
+				net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
 			end
 		end
 		if is_custom_cmd_enabled('members') then sampRegisterChatCommand(get_custom_cmd('members'), CUSTOM_CMD_HANDLERS.members) end
@@ -5340,14 +6521,12 @@ end
             local min_rank = nil
             if isMode('police') then min_rank = 5 elseif isMode('fbi') then min_rank = 4 end
             if min_rank and (modules.player.data.fraction_rank_number or 0) < min_rank then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Рация Департамента доступна с ' .. min_rank .. ' ранга!', message_color)
-                play_sound()
+                net_toast('Рация Департамента доступна с ' .. min_rank .. ' ранга!', { tone = 'warn', title = 'Рация', icon = 'WALKIE_TALKIE', sound = true })
                 return
             end
             if not MODULE.Binder.state.isActive then MODULE.Departament.Window[0] = not MODULE.Departament.Window[0]
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-				play_sound()
+                net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('dep') then sampRegisterChatCommand(get_custom_cmd('dep'), CUSTOM_CMD_HANDLERS.dep) end
@@ -5358,12 +6537,10 @@ end
                     MODULE.Sobes.player_id = tonumber(arg)
                     MODULE.Sobes.Window[0] = not MODULE.Sobes.Window[0]
                 else
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('sob') .. ' [ID игрока]', message_color)
-                    play_sound()
+                    net_toast('Используйте /' .. get_custom_cmd('sob') .. ' [ID игрока]', { tone = 'warn', title = 'Собеседование', icon = 'USER_TIE', sound = true })
                 end
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-                play_sound()
+                net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('sob') then sampRegisterChatCommand(get_custom_cmd('sob'), CUSTOM_CMD_HANDLERS.sob) end
@@ -5374,8 +6551,7 @@ end
             if not MODULE.Binder.state.isActive then
                 MODULE.Forensic.Window[0] = not MODULE.Forensic.Window[0]
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-                play_sound()
+                net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('forensic') then sampRegisterChatCommand(get_custom_cmd('forensic'), CUSTOM_CMD_HANDLERS.forensic) end
@@ -5387,16 +6563,13 @@ end
                         MODULE.SumMenu.player_id = tonumber(arg)
                         MODULE.SumMenu.Window[0] = true
                     else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала загрузите/заполните систему умного розыска в ' .. message_color_hex .. '/helper - Функции ' .. modules.player.data.fraction_tag, message_color)
-                        play_sound()
+                        net_toast('Сначала настройте систему в /helper -> Функции', { tone = 'warn', title = 'Умный розыск', icon = 'ROBOT', sound = true })
                     end
                 else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('sum') .. ' [ID игрока]', message_color)
-                    play_sound()
+                    net_toast('Используйте /' .. get_custom_cmd('sum') .. ' [ID игрока]', { tone = 'warn', title = 'Умный розыск', icon = 'ROBOT', sound = true })
                 end
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-                play_sound()
+                net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('sum') then sampRegisterChatCommand(get_custom_cmd('sum'), CUSTOM_CMD_HANDLERS.sum) end
@@ -5408,16 +6581,13 @@ end
                         MODULE.TsmMenu.player_id = tonumber(arg)
                         MODULE.TsmMenu.Window[0] = true
                     else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала загрузите/заполните систему умных штрафов в ' .. message_color_hex .. '/helper - Функции ' .. modules.player.data.fraction_tag, message_color)
-                        play_sound()
+                        net_toast('Сначала настройте систему в /helper -> Функции', { tone = 'warn', title = 'Умные штрафы', icon = 'ROBOT', sound = true })
                     end
                 else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('tsm') .. ' [ID игрока]', message_color)
-                    play_sound()
+                    net_toast('Используйте /' .. get_custom_cmd('tsm') .. ' [ID игрока]', { tone = 'warn', title = 'Умные штрафы', icon = 'ROBOT', sound = true })
                 end
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-                play_sound()
+                net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('tsm') then sampRegisterChatCommand(get_custom_cmd('tsm'), CUSTOM_CMD_HANDLERS.tsm) end
@@ -5430,28 +6600,24 @@ end
             local min_rank = nil
             if isMode('police') then min_rank = 5 elseif isMode('fbi') then min_rank = 4 end
             if min_rank and (modules.player.data.fraction_rank_number or 0) < min_rank then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-поиск доступен с ' .. min_rank .. ' ранга!', message_color)
-                play_sound()
-                return
+                net_toast('Авто-поиск доступен с ' .. min_rank .. ' ранга!', { tone = 'warn', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS', sound = true }); return
             end
             if arg == 'stop' then
                 afind_active = false; MODULE.Afind.active = false; MODULE.Afind.in_building = false; afind_target_id = -1
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-поиск остановлен.', message_color)
+                net_toast('Авто-поиск остановлен.', { tone = 'info', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS' })
                 return
             end
             local target_id = tonumber(arg)
             if not target_id or not sampIsPlayerConnected(target_id) then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('afind') .. ' [ID игрока]{ffffff}. Для остановки используйте ' .. message_color_hex .. '/' .. get_custom_cmd('afind') .. ' stop', message_color)
-                play_sound(); return
+                net_toast('Используйте /' .. get_custom_cmd('afind') .. ' [ID] или /' .. get_custom_cmd('afind') .. ' stop', { tone = 'warn', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS', sound = true }); return
             end
             if afind_active then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-поиск уже активен для ID ' .. message_color_hex .. afind_target_id .. '{ffffff}. Для остановки используйте /' .. get_custom_cmd('afind') .. ' stop', message_color)
-                play_sound(); return
+                net_toast('Авто-поиск уже активен. Используйте /' .. get_custom_cmd('afind') .. ' stop', { tone = 'warn', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS', sound = true }); return
             end
             afind_active = true; MODULE.Afind.active = true; MODULE.Afind.target_id = target_id
             MODULE.Afind.target_nick = sampGetPlayerNickname(target_id) or ""; MODULE.Afind.in_building = false
             MODULE.Afind.building_since = 0; MODULE.Afind.last_building_msg = 0; afind_target_id = target_id
-            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-поиск игрока ' .. message_color_hex .. sampGetPlayerNickname(target_id) .. '[' .. message_color_hex .. target_id .. ']{ffffff} запущен.', message_color)
+			net_toast('Поиск игрока ' .. sampGetPlayerNickname(target_id) .. ' [' .. target_id .. '] запущен', { tone = 'ok', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS' })
             lua_thread.create(function()
                 local my_id = target_id
                 local function still_mine() return afind_active and afind_target_id == my_id end
@@ -5504,14 +6670,14 @@ end
                         waited = waited + 100
                     end
                     if approached then
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы приблизились к цели ' .. message_color_hex .. (MODULE.Afind.target_nick or '') .. '[' .. tostring(my_id) .. ']{ffffff}. Авто-поиск остановлен.', message_color)
-                        afind_active = false; MODULE.Afind.active = false; MODULE.Afind.in_building = false; afind_target_id = -1
+                        net_toast('Вы приблизились к цели. Поиск остановлен.', { tone = 'ok', title = 'Авто-поиск', icon = 'LOCATION_DOT' })
+						afind_active = false; MODULE.Afind.active = false; MODULE.Afind.in_building = false; afind_target_id = -1
                         break
                     end
                 end
                 if afind_target_id == my_id then
-                    if afind_active then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Цель отключилась от сервера. Авто-поиск остановлен.', message_color) end
-                    afind_active = false; MODULE.Afind.active = false; MODULE.Afind.in_building = false; afind_target_id = -1
+                    if afind_active then net_toast('Цель отключилась от сервера.', { tone = 'warn', title = 'Авто-поиск', icon = 'USER_SLASH', sound = true }) end
+					afind_active = false; MODULE.Afind.active = false; MODULE.Afind.in_building = false; afind_target_id = -1
                 end
             end)
         end
@@ -5520,43 +6686,60 @@ end
 
 		CUSTOM_CMD_HANDLERS.wanted = function(arg)
             if MODULE.Wanted.checker then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. get_custom_cmd('wanted') .. ' {ffffff}заблокирована во время сканирования ' .. message_color_hex .. '/' .. get_custom_cmd('wanteds') .. '{ffffff}. Дождитесь окончания сканирования.', message_color)
-                play_sound()
+                net_toast('Команда /' .. get_custom_cmd('wanted') .. ' заблокирована до конца сканирования.', { tone = 'warn', title = 'Розыск', icon = 'CLOCK', sound = true })
                 return
             end
             sampSendChat('/wanted ' .. arg)
-            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Рекомендуется использовать команду ' .. message_color_hex .. '/' .. get_custom_cmd('wanteds') .. ' {ffffff}для автоматического сканирования всего списка розыска.', message_color)
+            net_toast('Для сканирования всего списка розыска используйте /' .. get_custom_cmd('wanteds'), { tone = 'info', title = 'Розыск', icon = 'STAR' })
         end
         if is_custom_cmd_enabled('wanted') then sampRegisterChatCommand(get_custom_cmd('wanted'), CUSTOM_CMD_HANDLERS.wanted) end
  
 		CUSTOM_CMD_HANDLERS.wanteds = function(arg)
-            if MODULE.Wanted.Window[0] or MODULE.Wanted.updwanteds.stop then
-                MODULE.Wanted.Window[0] = false; MODULE.Wanted.checker = false; MODULE.Wanted.updwanteds.stop = false; MODULE.Wanted.updwanteds.check = false
-                MODULE.Wanted.scan_cancel = true
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Меню списка преступников закрыто!', message_color)
-            elseif not MODULE.Wanted.checker then
-                lua_thread.create(function()
-                    local max_lvl = isMode('fbi') and 7 or 6
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сканирование /wanted, ожидайте ' .. message_color_hex .. max_lvl .. ' {ffffff}секунд...', message_color)
-                    show_notify('info', 'Arizona Helper', "Сканирование /wanted...", 2500)
-                    MODULE.Wanted.new = {}; MODULE.Wanted.checker = true; MODULE.Wanted.scan_cancel = false
-                    for i = max_lvl, 1, -1 do
-                        if MODULE.Wanted.scan_cancel then break end
-                        printStringNow("CHECK WANTED " .. i, 1000); sampSendChat('/wanted ' .. i); wait(1000)
-                    end
-                    MODULE.Wanted.checker = false
-                    if MODULE.Wanted.scan_cancel then return end
-                    if #MODULE.Wanted.new == 0 then
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сейчас на сервере нету игроков в розыске!', message_color)
-                    else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сканирование списка /wanted окончено! Найдено преступников: ' .. message_color_hex .. #MODULE.Wanted.new, message_color)
-                        MODULE.Wanted.all = MODULE.Wanted.new; MODULE.Wanted.updwanteds.stop = false; MODULE.Wanted.updwanteds.last_time = os.time(); MODULE.Wanted.updwanteds.check = true; MODULE.Wanted.Window[0] = true
-                    end
-                end)
-            else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения сканирования!', message_color); play_sound()
-            end
-        end
+			if MODULE.Wanted.Window[0] or MODULE.Wanted.updwanteds.stop then
+				MODULE.Wanted.Window[0] = false; MODULE.Wanted.checker = false; MODULE.Wanted.updwanteds.stop = false; MODULE.Wanted.updwanteds.check = false
+				MODULE.Wanted.scan_cancel = true
+				notify_remove('wanted_scan')
+				net_toast('Меню списка преступников закрыто.', { tone = 'info', title = 'Розыск', icon = 'USER_SHIELD' })
+			elseif not MODULE.Wanted.checker then
+				lua_thread.create(function()
+					local max_lvl = isMode('fbi') and 7 or 6
+					local key = 'wanted_scan'
+					MODULE.Wanted.new = {}; MODULE.Wanted.checker = true; MODULE.Wanted.scan_cancel = false
+					local card = notify_progress({
+						key = key,
+						title = 'Сканирование розыска',
+						icon = 'MAGNIFYING_GLASS',
+						label = 'Уровень ' .. max_lvl,
+						total = max_lvl,
+						done = 0,
+						until_ts = os.time() + max_lvl + 1,
+					})
+					if not card then
+						net_toast('Сканирование /wanted, ожидайте ' .. max_lvl .. ' сек...', { tone = 'info', title = 'Розыск', icon = 'MAGNIFYING_GLASS' })
+					end
+					local done = 0
+					for i = max_lvl, 1, -1 do
+						if MODULE.Wanted.scan_cancel then break end
+						if card then notify_progress_update(key, done, 'Уровень ' .. i)
+						else printStringNow('CHECK WANTED ' .. i, 1000) end
+						sampSendChat('/wanted ' .. i)
+						wait(1000)
+						done = done + 1
+					end
+					MODULE.Wanted.checker = false
+					notify_remove(key)
+					if MODULE.Wanted.scan_cancel then return end
+					if #MODULE.Wanted.new == 0 then
+						net_toast('Сейчас на сервере нет игроков в розыске.', { tone = 'info', title = 'Розыск', icon = 'USER_CHECK' })
+					else
+						net_toast('Сканирование окончено. Найдено: ' .. #MODULE.Wanted.new, { tone = 'ok', title = 'Розыск', icon = 'USER_SHIELD' })
+						MODULE.Wanted.all = MODULE.Wanted.new; MODULE.Wanted.updwanteds.stop = false; MODULE.Wanted.updwanteds.last_time = os.time(); MODULE.Wanted.updwanteds.check = true; MODULE.Wanted.Window[0] = true
+					end
+				end)
+			else
+				net_toast('Дождитесь завершения сканирования.', { tone = 'warn', title = 'Розыск', icon = 'CLOCK', sound = true })
+			end
+		end
         if is_custom_cmd_enabled('wanteds') then sampRegisterChatCommand(get_custom_cmd('wanteds'), CUSTOM_CMD_HANDLERS.wanteds) end
     end
 	if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
@@ -5568,7 +6751,7 @@ end
             if not MODULE.Binder.state.isActive then
                 MODULE.Post.Window[0] = not MODULE.Post.Window[0]
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color); play_sound()
+ 				net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('post') then sampRegisterChatCommand(get_custom_cmd('post'), CUSTOM_CMD_HANDLERS.post) end
@@ -5580,34 +6763,51 @@ end
                     if #modules.smart_rptp.data ~= 0 then
                         MODULE.PumMenu.player_id = tonumber(arg); MODULE.PumMenu.Window[0] = true
                     else
-                        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала загрузите/заполните систему умного срока в ' .. message_color_hex .. '/helper - Функции ' .. modules.player.data.fraction_tag, message_color); play_sound()
+                        net_toast('Сначала настройте систему в /helper -> Функции', { tone = 'warn', title = 'Умный срок', icon = 'ROBOT', sound = true })
                     end
                 else
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('pum') .. ' [ID игрока]', message_color)
+                    net_toast('Используйте /' .. get_custom_cmd('pum') .. ' [ID игрока]', { tone = 'warn', title = 'Умный срок', icon = 'ROBOT', sound = true })
                 end
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color); play_sound()
+ 				net_toast('Дождитесь завершения предыдущей команды.', { tone = 'warn', title = 'Отыгровка', icon = 'HOURGLASS_HALF', sound = true })
             end
         end
         if is_custom_cmd_enabled('pum') then sampRegisterChatCommand(get_custom_cmd('pum'), CUSTOM_CMD_HANDLERS.pum) end
     end
     if isMode('gov') then
         CUSTOM_CMD_HANDLERS.zeks = function()
-            if settings.gov.custom_zeks then
-                if MODULE.Zeks.Window[0] or MODULE.Zeks.updzeks.stop then
-                    MODULE.Zeks.Window[0] = false; MODULE.Zeks.checker = false; MODULE.Zeks.updzeks.stop = false; MODULE.Zeks.updzeks.check = false
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Меню списка заключенных закрыто!', message_color)
-                elseif not MODULE.Zeks.checker then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сканирование /' .. get_custom_cmd('zeks') .. '...', message_color)
-                    show_notify('info', 'Arizona Helper', 'Сканирование /' .. get_custom_cmd('zeks') .. '...', 2500)
-                    MODULE.Zeks.new = {}; MODULE.Zeks.checker = true; sampSendChat('/zeks')
-                else
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения сканирования!', message_color); play_sound()
-                end
-            else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы можете включить кастомное меню /' .. get_custom_cmd('zeks') .. ' с авто-обновлением в ' .. message_color_hex .. '/helper - Функции Право', message_color)
+            local cmd_name = get_custom_cmd('zeks')
+            if not settings.gov.custom_zeks then
+                net_toast('Кастомное меню /' .. cmd_name .. ' с авто-обновлением включается в /helper - Функции Право', { tone = 'info', title = 'Заключенные', icon = 'HANDCUFFS' })
                 sampSendChat('/zeks')
+                return
             end
+            if MODULE.Zeks.Window[0] or MODULE.Zeks.updzeks.stop then
+                MODULE.Zeks.Window[0] = false; MODULE.Zeks.checker = false; MODULE.Zeks.updzeks.stop = false; MODULE.Zeks.updzeks.check = false
+                MODULE.Zeks.scan_deadline = nil
+                notify_remove('zeks_scan')
+                net_toast('Меню списка заключенных закрыто.', { tone = 'info', title = 'Заключенные', icon = 'HANDCUFFS' })
+                return
+            end
+            if MODULE.Zeks.checker then
+                net_toast('Дождитесь завершения сканирования.', { tone = 'warn', title = 'Заключенные', icon = 'CLOCK', sound = true })
+                return
+            end
+            MODULE.Zeks.new = {}
+            MODULE.Zeks.checker = true
+            MODULE.Zeks.scan_deadline = os.time() + 10
+            local card = notify_progress({
+                key = 'zeks_scan',
+                title = 'Список заключенных',
+                icon = 'HANDCUFFS',
+                label = 'Ожидание ответа сервера',
+                indeterminate = true,
+                until_ts = os.time() + 10,
+            })
+            if not card then
+                net_toast('Сканирование /' .. cmd_name .. '...', { tone = 'info', title = 'Заключенные', icon = 'MAGNIFYING_GLASS' })
+            end
+            sampSendChat('/zeks')
         end
         if is_custom_cmd_enabled('zeks') then sampRegisterChatCommand(get_custom_cmd('zeks'), CUSTOM_CMD_HANDLERS.zeks) end
     end
@@ -5620,7 +6820,7 @@ end
 	if modules.player.data.fraction_rank_number >= 6 then
 		CUSTOM_CMD_HANDLERS.frp = function()
 			if modules.player.data.fraction_rank_number < 6 then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда /' .. get_custom_cmd('frp') .. ' доступна с 6 ранга!', message_color)
+				net_toast('Команда /' .. get_custom_cmd('frp') .. ' доступна с 6 ранга!', { tone = 'warn', title = 'FRP', icon = 'STAR', sound = true })
 				return
 			end
 			lua_thread.create(function()
@@ -5636,7 +6836,7 @@ end
 					end
 				end
 				if sent == 0 then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Рядом (в радиусе ' .. radius .. 'м) нет игроков для выдачи /fractionrp.', message_color)
+					net_toast('Рядом нет игроков для выдачи /fractionrp', { tone = 'warn', title = 'FRP', icon = 'USERS', sound = true })
 				end
 			end)
 		end
@@ -5647,30 +6847,20 @@ end
         if is_custom_cmd_enabled('lm') then sampRegisterChatCommand(get_custom_cmd('lm'), CUSTOM_CMD_HANDLERS.lm) end
 
         CUSTOM_CMD_HANDLERS.spcar = function()
-            if not MODULE.Binder.state.isActive then
-                lua_thread.create(function()
-                    MODULE.Binder.state.isActive = true; info_stop_command()
-                    sampSendChat("/rb Внимание! Через 15 секунд будет спавн транспорта организации."); wait(1500)
-                    if MODULE.Binder.state.isStop then MODULE.Binder.state.isStop = false; MODULE.Binder.state.isActive = false; if IS_MOBILE and settings.general.mobile_stop_button then MODULE.CommandStop.Window[0] = false end; sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка команды /spcar успешно остановлена!', message_color); return end
-                    sampSendChat("/rb Займите транспорт, иначе он будет заспавнен."); wait(13500)
-                    if MODULE.Binder.state.isStop then MODULE.Binder.state.isStop = false; MODULE.Binder.state.isActive = false; if IS_MOBILE and settings.general.mobile_stop_button then MODULE.CommandStop.Window[0] = false end; sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка команды /spcar успешно остановлена!', message_color); return end
-                    MODULE.LeadTools.spawncar = true; sampSendChat("/lmenu"); MODULE.Binder.state.isActive = false
-                    if IS_MOBILE and settings.general.mobile_stop_button then MODULE.CommandStop.Window[0] = false end
-                end)
-            else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color)
-            end
+            local lead = settings.lead or {}
+            local text = tostring(lead.spcar_text or '')
+            if text == '' then text = '/rb Внимание! Через 15 секунд будет спавн транспорта организации.&/rb Займите транспорт, иначе он будет заспавнен.&{wait(13000)}&{lmenu_spcar}' end
+            run_command_lines('spcar', '', text, tonumber(lead.spcar_waiting) or 2)
         end
-        if is_custom_cmd_enabled('spcar') then sampRegisterChatCommand(get_custom_cmd('spcar'), CUSTOM_CMD_HANDLERS.spcar) end
 
         CUSTOM_CMD_HANDLERS.fcleaner = function(arg)
+            arg = tostring(arg or '')
             if arg:find('(%d+)') then
                 MODULE.LeadTools.cleaner.players_to_kick = {}; MODULE.LeadTools.cleaner.day_afk = tonumber(arg); MODULE.LeadTools.cleaner.uninvite = true; sampSendChat('/lmenu')
             else
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. get_custom_cmd('fcleaner') .. ' [кол-во дней афк для кика]', message_color)
+                net_toast('Используйте /fcleaner [кол-во дней афк для кика]', { tone = 'warn', title = 'Лидерские функции', icon = 'CROWN', sound = true })
             end
         end
-        if is_custom_cmd_enabled('fcleaner') then sampRegisterChatCommand(get_custom_cmd('fcleaner'), CUSTOM_CMD_HANDLERS.fcleaner) end
 
         for _, command in ipairs(modules.commands.data.commands_manage.my) do
             if command.enable then register_command(command.cmd, command.arg, command.text, tonumber(command.waiting)) end
@@ -5690,10 +6880,129 @@ end
 			end
 		end
 	end
+    CUSTOM_CMD_HANDLERS.st = function(arg)
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        if MODULE.WeatherTime.locked_time then net_toast('Сначала выключите фиксацию времени.', { tone = 'warn', title = 'Погода и время', icon = 'CLOCK', sound = true }) return end
+        local hour = tonumber(tostring(arg or ''):match('^(%d+)$'))
+        if not hour or hour > 23 then net_toast('Используйте /st [0-23]', { tone = 'warn', title = 'Погода и время', icon = 'CLOCK', sound = true }) return end
+        settings.general.wt_time = hour
+        if MODULE.WeatherTime.set_time then MODULE.WeatherTime.set_time(hour) end
+        save_settings()
+        net_toast('Время установлено: ' .. hour .. ':00', { tone = 'ok', title = 'Погода и время', icon = 'CLOCK' })
+    end
+    CUSTOM_CMD_HANDLERS.bt = function()
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        settings.general.wt_lock_time = not settings.general.wt_lock_time
+        if MODULE.WeatherTime.apply then MODULE.WeatherTime.apply(settings.general) end
+        save_settings()
+        net_toast(settings.general.wt_lock_time and 'Сервер больше не будет менять ваше время.' or 'Теперь сервер может менять ваше время.', { tone = 'ok', title = 'Погода и время', icon = 'LOCK' })
+    end
+    CUSTOM_CMD_HANDLERS.sw = function(arg)
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        if MODULE.WeatherTime.locked_weather then net_toast('Сначала выключите фиксацию погоды.', { tone = 'warn', title = 'Погода и время', icon = 'CLOUD_SUN', sound = true }) return end
+        local weather = tonumber(tostring(arg or ''):match('^(%d+)$'))
+        if weather == 8 or weather == 16 then net_toast('Погода ' .. weather .. ' запрещена: вызывает вылет игры.', { tone = 'err', title = 'Погода и время', icon = 'TRIANGLE_EXCLAMATION', sound = true }) return end
+        if not weather or weather > 45 then net_toast('Используйте /sw [0-45], кроме 8 и 16', { tone = 'warn', title = 'Погода и время', icon = 'CLOUD_SUN', sound = true }) return end
+        settings.general.wt_weather = weather
+        if MODULE.WeatherTime.set_weather then MODULE.WeatherTime.set_weather(weather) end
+        save_settings()
+        net_toast('Погода установлена: ' .. weather, { tone = 'ok', title = 'Погода и время', icon = 'CLOUD_SUN' })
+    end
+    CUSTOM_CMD_HANDLERS.bw = function()
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        settings.general.wt_lock_weather = not settings.general.wt_lock_weather
+        if MODULE.WeatherTime.apply then MODULE.WeatherTime.apply(settings.general) end
+        save_settings()
+        net_toast(settings.general.wt_lock_weather and 'Сервер больше не будет менять вашу погоду.' or 'Теперь сервер может менять вашу погоду.', { tone = 'ok', title = 'Погода и время', icon = 'LOCK' })
+    end
+    CUSTOM_CMD_HANDLERS.cam = function()
+        if not (MODULE.CamHackLib and settings.general.camhack) then net_toast('Сначала включите «Свободную камеру» в Ассистенте.', { tone = 'warn', title = 'Свободная камера', icon = 'CAMERA', sound = true }) return end
+        if MODULE.CamHack.active then camhack_off() else camhack_activate() end
+    end
+    CUSTOM_CMD_HANDLERS.fov = function(arg)
+        if not (MODULE.CamHackLib and settings.general.camhack) then net_toast('Сначала включите «Свободную камеру» в Ассистенте.', { tone = 'warn', title = 'Свободная камера', icon = 'CAMERA', sound = true }) return end
+        local ok, res = MODULE.CamHackLib.command_fov(arg)
+        if not ok then net_toast('Используйте /fov [20-135] или /fov 0 для отключения', { tone = 'warn', title = 'Свободная камера', icon = 'CAMERA', sound = true }) return end
+        net_toast(res == 0 and 'Изменение FOV отключено.' or ('FOV установлен: ' .. res .. '. Отключение - /fov 0'), { tone = 'ok', title = 'Свободная камера', icon = 'CAMERA' })
+    end
+    CUSTOM_CMD_HANDLERS.settime = function(arg)
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        if MODULE.WeatherTime.locked_time then net_toast('Сначала выключите фиксацию времени.', { tone = 'warn', title = 'Погода и время', icon = 'CLOCK', sound = true }) return end
+        local v = tonumber(tostring(arg or ''):match('^(%d+)$'))
+        if not v or v > 23 then net_toast('Используйте /settime [0-23]', { tone = 'warn', title = 'Погода и время', icon = 'CLOCK', sound = true }) return end
+        settings.general.wt_time = v
+        if MODULE.WeatherTime.set_time then MODULE.WeatherTime.set_time(v) end
+        save_settings()
+        net_toast('Установлено время: ' .. v .. ' ч.', { tone = 'ok', title = 'Погода и время', icon = 'CLOCK' })
+    end
+    CUSTOM_CMD_HANDLERS.setweather = function(arg)
+        if not settings.general.wt_enable or not MODULE.WeatherTime then return end
+        if MODULE.WeatherTime.locked_weather then net_toast('Сначала выключите фиксацию погоды.', { tone = 'warn', title = 'Погода и время', icon = 'CLOUD_SUN', sound = true }) return end
+        local v = tonumber(tostring(arg or ''):match('^(%d+)$'))
+        if not v or v > 45 or v == 8 or v == 16 then net_toast('Используйте /setweather [0-45], кроме 8 и 16', { tone = 'warn', title = 'Погода и время', icon = 'CLOUD_SUN', sound = true }) return end
+        settings.general.wt_weather = v
+        if MODULE.WeatherTime.set_weather then MODULE.WeatherTime.set_weather(v) end
+        save_settings()
+        net_toast('Установлена погода: ' .. v, { tone = 'ok', title = 'Погода и время', icon = 'CLOUD_SUN' })
+    end
+    CUSTOM_CMD_HANDLERS.finka = function()
+        if not isMode('mafia') or not settings.mafia.finkovozka.enable then return end
+        MODULE.Finkovoz.Window[0] = not MODULE.Finkovoz.Window[0]
+        if MODULE.Finkovoz.Window[0] then MODULE.Finkovoz.catalog = nil; MODULE.Finkovoz.scan_requested = true end
+    end
+    CUSTOM_CMD_HANDLERS.premium = function()
+        if MODULE.Premium.Window[0] then MODULE.Premium.Window[0] = false; return end
+        if modules.player.data.fraction_rank_number < 9 or isMode('none') then
+            net_toast('Выдача премий доступна с 9 ранга.', { tone = 'warn', title = 'Премии', icon = 'SACK_DOLLAR', sound = true })
+            return
+        end
+        MODULE.Premium.Window[0] = true
+    end
+
 	for _, item in ipairs(modules.custom_commands.data) do
 		local key = item.key
-		if CUSTOM_CMD_HANDLERS[key] and is_custom_cmd_enabled(key) then
+		if CUSTOM_CMD_HANDLERS[key] and is_custom_cmd_enabled(key) and not item.weather and not item.camera and not item.lead then
 			register_custom_command(key)
+		end
+	end
+	sync_weather_commands()
+	sync_lead_commands()
+	sync_camera_commands()
+end
+function sync_weather_commands()
+	for _, item in ipairs(modules.custom_commands.data) do
+		if type(item) == 'table' and item.key and item.weather then
+			if settings.general.wt_enable and item.enable then
+				register_custom_command(item.key)
+			else
+				unregister_custom_command(item.key)
+			end
+		end
+	end
+end
+function sync_camera_commands()
+	for _, item in ipairs(modules.custom_commands.data) do
+		if type(item) == 'table' and item.key and item.camera then
+			if settings.general.camhack and item.enable then
+				register_custom_command(item.key)
+			else
+				unregister_custom_command(item.key)
+			end
+		end
+	end
+end
+function sync_lead_commands()
+	local rank = tonumber(modules.player and modules.player.data and modules.player.data.fraction_rank_number) or 0
+	local rank_ok = rank >= 9 and not isMode('none')
+	for _, item in ipairs(modules.custom_commands.data) do
+		if type(item) == 'table' and item.key and item.lead then
+			local name    = item.cmd or item.key
+			local handler = CUSTOM_CMD_HANDLERS[item.key]
+			if rank_ok and item.enable and type(handler) == 'function' then
+				pcall(sampRegisterChatCommand, name, handler)
+			else
+				pcall(sampUnregisterChatCommand, name)
+			end
 		end
 	end
 end
@@ -6494,12 +7803,30 @@ function isParamSampID(id)
 	if id == MODULE.Binder.tag.my_id() then return true end
 	return sampIsPlayerConnected(id)
 end
+function helper_sound_volume()
+	local s = settings and settings.sound
+	if type(s) ~= 'table' then return 1 end
+	if s.enabled == false then return 0 end
+	local v = tonumber(s.volume)
+	if v == nil then v = 100 end
+	return math.max(0, math.min(1, v / 100))
+end
 function play_sound()
+	local vol = helper_sound_volume()
+	if vol <= 0 then return end
 	local path_audio = config_dir .. "/Resourse/notify.mp3"
-	if doesFileExist(path_audio) then
-		local notify_sound = loadAudioStream(path_audio)
-		setAudioStreamState(notify_sound, 1)
+	if not doesFileExist(path_audio) then return end
+	if not _G.__notify_sound_stream then
+		_G.__notify_sound_stream = loadAudioStream(path_audio)
 	end
+	if not _G.__notify_sound_stream then return end
+	if type(setAudioStreamVolume) == 'function' then
+		pcall(setAudioStreamVolume, _G.__notify_sound_stream, vol)
+	end
+	if type(setAudioStreamPosition) == 'function' then
+		pcall(setAudioStreamPosition, _G.__notify_sound_stream, 0)
+	end
+	pcall(setAudioStreamState, _G.__notify_sound_stream, 1)
 end
 function show_fast_menu(id)
 	if isParamSampID(id) then 
@@ -6507,9 +7834,9 @@ function show_fast_menu(id)
 		MODULE.FastMenu.Window[0] = true
 	else
 		if hotkey_ok and settings.binds.fastmenu then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/hm [ID игрока] {ffffff}или наведитесь на игрока через ' .. message_color_hex .. 'ПКМ + ' .. getNameKeysFrom(settings.binds.fastmenu), message_color) 
+			net_toast('Используйте ' .. message_color_hex .. '/hm [ID игрока] {ffffff}или наведитесь через ' .. message_color_hex .. 'ПКМ + ' .. getNameKeysFrom(settings.binds.fastmenu), { tone = 'warn', title = 'Быстрое меню', icon = 'BOLT' })
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/hm [ID игрока]', message_color)
+			net_toast('Используйте ' .. message_color_hex .. '/hm [ID игрока]', { tone = 'warn', title = 'Быстрое меню', icon = 'BOLT' })
 		end 
 		play_sound()
 	end 
@@ -6520,9 +7847,9 @@ function show_leader_fast_menu(id)
 		MODULE.LeaderFastMenu.Window[0] = true
 	else
 		if hotkey_ok and settings.binds.leader_fastmenu then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/lm [ID игрока] {ffffff}или наведитесь на игрока через ' .. message_color_hex .. 'ПКМ + ' .. getNameKeysFrom(settings.binds.leader_fastmenu), message_color) 
+			net_toast('Используйте ' .. message_color_hex .. '/lm [ID игрока] {ffffff}или наведитесь через ' .. message_color_hex .. 'ПКМ + ' .. getNameKeysFrom(settings.binds.leader_fastmenu), { tone = 'warn', title = 'Лидерское меню', icon = 'CROWN' })
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/lm [ID игрока]', message_color)
+			net_toast('Используйте ' .. message_color_hex .. '/lm [ID игрока]', { tone = 'warn', title = 'Лидерское меню', icon = 'CROWN' })
 		end 
 		play_sound()
 	end
@@ -6591,80 +7918,18 @@ function openLink(link)
 	end
 	local safe = link:gsub('[%c"]', '')
 	if safe == '' then return end
+	if shell32 then
+		local wfile, wop = to_wstr(safe), to_wstr('open')
+		if wfile and wop then
+			local ok = pcall(function()
+				if shell32.ShellExecuteW(nil, wop, wfile, nil, nil, 1) <= 32 then error('shellexecute_failed') end
+			end)
+			if ok then return end
+		end
+	end
+	if not safe:match('^https?://') then return end
+	if safe:find('[&|<>^%%"]') then return end
 	os.execute('start "" "' .. safe .. '"')
-end
-local servers = {
-	{name = 'Межпроектный', number = '00'},
-	-- Arizona
-	{name = 'Phoenix', number = '01'},
-	{name = 'Tucson', number = '02'},
-	{name = 'Scottdale', number = '03'},
-	{name = 'Chandler', number = '04'},
-	{name = 'Brainburg', number = '05'},
-	{name = 'SaintRose', number = '06'},
-	{name = 'Mesa', number = '07'},
-	{name = 'Red Rock', number = '08'},
-	{name = 'Yuma', number = '09'},
-	{name = 'Surprise', number = '10'},
-	{name = 'Prescott', number = '11'},
-	{name = 'Glendale', number = '12'},
-	{name = 'Kingman', number = '13'},
-	{name = 'Winslow', number = '14'},
-	{name = 'Payson', number = '15'},
-	{name = 'Gilbert', number = '16'},
-	{name = 'Show Low', number = '17'},
-	{name = 'Casa Grande', number = '18'},
-	{name = 'Page', number = '19'},
-	{name = 'Sun City', number = '20'},
-	{name = 'Queen Creek', number = '21'},
-	{name = 'Sedona', number = '22'},
-	{name = 'Holiday', number = '23'},
-	{name = 'Wednesday', number = '24'},
-	{name = 'Yava', number = '25'},
-	{name = 'Faraway', number = '26'},
-	{name = 'Bumble Bee', number = '27'},
-	{name = 'Christmas', number = '28'},
-	{name = 'Mirage', number = '29'},
-	{name = 'Love', number = '30'},
-	{name = 'Drake', number = '31'},
-	{name = 'Space', number = '32'},
-	{name = 'Home', number = '33'},
-	-- Arizona Mobile
-	{name = 'Mobile III', number = '103'},
-	{name = 'Mobile II', number = '102'},
-	{name = 'Mobile I', number = '101'},
-	-- Arizona VC
-	{name = 'Vice City'	, number = '200'},
-	-- Rodina RP
-	{name = 'Центральный округ'	, number = '301'},
-	{name = 'Южный округ', number = '302'},
-	{name = 'Северный округ', number = '303'},
-	{name = 'Восточный округ', number = '304'},
-	{name = 'Западный округ', number = '305'},
-	{name = 'Приморский округ', number = '306'},
-	{name = 'Федеральный округ', number = '307'},
-	-- Rodina RP Mobile
-	{name = 'Москва', number = '401'},
-	{name = 'Санкт Петербург', number = '402'},
-	{name = 'Екатеринбург', number = '403'}
-}
-function getServerNumber()
-	local server_name = sampGetCurrentServerName()
-	local name = (server_name or ''):gsub('%-', ' ')
-	for _, s in ipairs(servers) do
-		if name:find(s.name, 1, true) then
-			return s.number
-		end
-	end
-	return '00'
-end
-function getServerName(number)
-	for _, s in ipairs(servers) do
-		if tostring(number) == tostring(s.number) then
-			return s.name
-		end
-	end
-	return ''
 end
 function sampGetPlayerIdByNickname(nick)
 	if not nick then return -1 end
@@ -6731,55 +7996,79 @@ function get_vehicle_name(id)
     end
     return 'транспортного средства'
 end
-function get_near_car(only_with_driver)
-    if not sampIsLocalPlayerSpawned() then return 'транспортного средства' end
-    local ok_pos, mx, my, mz = pcall(getCharCoordinates, PLAYER_PED)
-    if not ok_pos or not mx then return 'транспортного средства' end
-    local my_car = nil
-    if isCharInAnyCar(PLAYER_PED) then my_car = storeCarCharIsInNoSave(PLAYER_PED) end
-    local closest_car = nil
-    local closest_distance = 50
-    local ok_all, all = pcall(getAllVehicles)
-    if not ok_all or type(all) ~= 'table' then return 'транспортного средства' end
-    for _, vehicle in ipairs(all) do
-        if vehicle and vehicle ~= my_car and doesVehicleExist(vehicle) then
-            local dominated = false
-            if only_with_driver then
-                local ok_d, driver = pcall(getDriverOfCar, vehicle)
-                if not ok_d or not driver or not doesCharExist(driver) then
-                    dominated = true
-                end
-            end
-            if not dominated then
-                local ok_vc, vx, vy, vz = pcall(getCarCoordinates, vehicle)
-                if ok_vc and vx and vy and vz then
-                    local distance = getDistanceBetweenCoords3d(mx, my, mz, vx, vy, vz)
-                    if distance < closest_distance then
-                        closest_distance = distance
-                        closest_car = vehicle
-                    end
-                end
-            end
-        end
-    end
-    if not closest_car then return 'транспортного средства' end
-    local CarColorName = ''
-    local ok_c, clr1 = pcall(getCarColours, closest_car)
-    if ok_c and clr1 and car_colors[clr1] then
-        CarColorName = ' ' .. car_colors[clr1] .. ' цвета'
-    end
-    local plateText = ''
-    if type(modules.vehicles.cache) == 'table' then
-        for _, plate in pairs(modules.vehicles.cache) do
-            local result, veh = sampGetCarHandleBySampVehicleId(plate.carID)
-            if result and veh == closest_car then
-                plateText = ' c номерами ' .. (plate.number or '?')
-                break
-            end
-        end
-    end
-    local ok_m, model = pcall(getCarModel, closest_car)
-	if not ok_m or not model then return 'транспортного средства' end
+function get_near_car(only_with_driver, return_id)
+	if not sampIsLocalPlayerSpawned() then 
+		return return_id and nil or 'транспортного средства' 
+	end
+	local ok_pos, mx, my, mz = pcall(getCharCoordinates, PLAYER_PED)
+	if not ok_pos or not mx then 
+		return return_id and nil or 'транспортного средства' 
+	end
+	local my_car = nil
+	if isCharInAnyCar(PLAYER_PED) then 
+		my_car = storeCarCharIsInNoSave(PLAYER_PED) 
+	end
+	local closest_car = nil
+	local closest_id = nil
+	local closest_distance = 50
+	local ok_all, all = pcall(getAllVehicles)
+	if not ok_all or type(all) ~= 'table' then 
+		return return_id and nil or 'транспортного средства' 
+	end
+	for _, vehicle in ipairs(all) do
+		if vehicle and vehicle ~= my_car and doesVehicleExist(vehicle) then
+			local dominated = false
+			if only_with_driver then
+				local ok_d, driver = pcall(getDriverOfCar, vehicle)
+				if not ok_d or not driver or not doesCharExist(driver) then
+					dominated = true
+				end
+			end	
+			if not dominated then
+				local ok_vc, vx, vy, vz = pcall(getCarCoordinates, vehicle)
+				if ok_vc and vx and vy and vz then
+					local distance = getDistanceBetweenCoords3d(mx, my, mz, vx, vy, vz)
+					if distance < closest_distance then
+						closest_distance = distance
+						closest_car = vehicle
+						if return_id then
+							local ok_call, result, id = pcall(sampGetVehicleIdByCarHandle, vehicle)
+							if ok_call then
+								if result == true and type(id) == 'number' then
+									closest_id = id
+								end
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if not closest_car then 
+		return return_id and nil or 'транспортного средства' 
+	end
+	if return_id then 
+		return closest_id 
+	end
+	local CarColorName = ''
+	local ok_c, clr1 = pcall(getCarColours, closest_car)
+	if ok_c and clr1 and car_colors and car_colors[clr1] then
+		CarColorName = ' ' .. car_colors[clr1] .. ' цвета'
+	end
+	local plateText = ''
+	if modules and modules.vehicles and type(modules.vehicles.cache) == 'table' then
+		for _, plate in pairs(modules.vehicles.cache) do
+			local result, veh = sampGetCarHandleBySampVehicleId(plate.carID)
+			if result and veh == closest_car then
+				plateText = ' c номерами ' .. (plate.number or '?')
+				break
+			end
+		end
+	end
+	local ok_m, model = pcall(getCarModel, closest_car)
+	if not ok_m or not model then 
+		return 'транспортного средства' 
+	end
 	return (get_vehicle_name(model) .. CarColorName .. plateText)
 end
 function initialize_vehicles()
@@ -7347,14 +8636,19 @@ function count_lines_in_text(text, max_length)
 	return breaks + 1
 end
 local function is_html_garbage(path)
-    local f = io.open(path, 'rb')
-    if not f then return false end
-    local head = f:read(2048) or ''
-    f:close()
-    local s = head:match('^%s*(.*)$') or head
-    return s:sub(1,1) == '<'
-        or s:lower():find('<!doctype', 1, true) ~= nil
-        or s:lower():find('<html', 1, true) ~= nil
+	local f = io.open(path, 'rb')
+	if not f then return false end
+	local head = f:read(2048) or ''
+	f:close()
+	local s = head:match('^%s*(.*)$') or head
+	if s:sub(1,1) == '<' then return true end
+	if s:lower():find('<!doctype', 1, true) then return true end
+	if s:lower():find('<html', 1, true) then return true end
+	if s:find('^404[:%s]') then return true end
+	if s:find('^403[:%s]') then return true end
+	if s:lower():find('^not found', 1, true) then return true end
+	if s:lower():find('^forbidden', 1, true) then return true end
+	return false
 end
 local function compare_versions(v1, v2)
     local function parse(v) 
@@ -7395,10 +8689,16 @@ function MODULE.Update.start_install()
 	MODULE.Update.start_download()
 end
 
+local SMART_NOTIFY = {
+	smart_uk   = { key = 'mj_smart_systems',     cmd = 'sum', text = 'Система умного розыска обновлена!' },
+	smart_pdd  = { key = 'mj_smart_systems',     cmd = 'tsm', text = 'Система умных штрафов обновлена!' },
+	smart_rptp = { key = 'prison_smart_systems', cmd = 'pum', text = 'Система умного срока обновлена!' },
+}
+
 local DOWNLOAD_HANDLERS = {
 	helper = function(new_path)
 		local old_path = worked_dir .. '/Arizona Helper.lua'
-		local bak_dir = config_dir .. '/Backup'
+		local bak_dir = config_dir .. '/Backup/Other'
 		local bak_path = bak_dir .. '/Arizona Helper.lua.bak'
 		local old_ver = tostring(thisScript().version or '0')
 		local ok, err = pcall(function()
@@ -7413,6 +8713,7 @@ local DOWNLOAD_HANDLERS = {
 			end
 		end)
 		if not ok then
+			print('установка отклонена: ' .. tostring(err))
 			pcall(os.remove, new_path)
 			reset_update_state()
 			return false
@@ -7424,46 +8725,29 @@ local DOWNLOAD_HANDLERS = {
 			reset_update_state()
 			return false
 		end
-		MODULE.Update.downloading = false
-		MODULE.Update.download_start = nil
-		MODULE.Update.download_file = ''
-		MODULE.Update.auto_start_download = false
-		MODULE.Update.installing = false
-		notify('update', '[' .. CHAT_PREFIX .. '] {ffffff}Обновление установлено! Выполняется перезагрузка...', message_color)
-		lua_thread.create(function()
-			wait(1500)
-			reload_script = true
-			thisScript():reload()
-		end)
-		
-		return true
-	end,
-	smart_pdd = function()
-		notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Загрузка системы умной выдачи штрафов для сервера ' .. message_color_hex .. getServerName(getServerNumber()) .. ' [' .. getServerNumber() .. '] {ffffff}завершена успешно!', message_color)
-		notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Теперь вы можете использовать команду ' .. message_color_hex .. '/' .. get_custom_cmd('tsm') .. ' [ID игрока]', message_color)
-		MODULE.Main.Window[0] = false
-		play_sound()
-		load_module('smart_pdd')
-		return true
-	end,
-	smart_rptp = function()
-		notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Загрузка системы умного срока для сервера ' .. message_color_hex .. getServerName(getServerNumber()) .. ' [' .. getServerNumber() .. '] {ffffff}завершена успешно!', message_color)
-		notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Теперь вы можете использовать команду ' .. message_color_hex .. '/' .. get_custom_cmd('pum') .. ' [ID игрока]', message_color)
-		MODULE.Main.Window[0] = false
-		play_sound()
-		load_module('smart_rptp')
+		reset_update_state()
+		notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Обновление установлено! Выполняется перезагрузка...', message_color)
+		MODULE.Update.reload_at = os.clock() + 1.5
 		return true
 	end,
 	vehicles = function()
 		if not modules.vehicles._silent_update then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Загрузка всех кастомных т/с успешно завершена!', message_color)
+			notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Загрузка всех кастомных т/с успешно завершена!', message_color)
 			play_sound()
 		end
 		modules.vehicles._silent_update = false
+		load_module('vehicles')
 		initialize_vehicles()
 		return true
 	end,
-	notify = function() return true end,
+	notify = function()
+		if _G.__notify_sound_stream then
+			pcall(setAudioStreamState, _G.__notify_sound_stream, 0)
+			pcall(removeAudioStream, _G.__notify_sound_stream)
+			_G.__notify_sound_stream = nil
+		end
+		return true
+	end,
 	lib = function(path)
 		local mod = (tostring(path or ''):match('[^/\\]+$') or ''):gsub('%.lua$', '')
 		if mod ~= '' then
@@ -7495,9 +8779,13 @@ local function validate_download(part, path, key)
 		f2:close()
 		if head ~= 'ID3' and head:sub(1, 1) ~= '\255' then return false, 'not mp3' end
 	elseif key == 'helper' then
-		local f2 = io.open(part, 'r')
+		local f2 = io.open(part, 'rb')
+		if not f2 then return false, 'no file' end
+		local size = f2:seek('end') or 0
+		f2:seek('set')
 		local head = f2:read(8192) or ''
 		f2:close()
+		if size < 512 then return false, 'too small (' .. size .. 'b)' end
 		if not head:find('script_name', 1, true) then return false, 'not helper' end
 		local new_ver = head:match("script_version%s*%(%s*[\"']([%d%.]+)[\"']%s*%)")
 		if new_ver and compare_versions(new_ver, tostring(thisScript().version or '0')) < 0 then
@@ -7540,14 +8828,37 @@ end
 local function replace_file(part, path)
 	local old = path .. '.old'
 	pcall(os.remove, old)
-	local moved = doesFileExist(path) and os.rename(path, old) or true
-	if not moved then return false end
+	if doesFileExist(path) and not os.rename(path, old) then return false end
 	if os.rename(part, path) then
 		pcall(os.remove, old)
 		return true
 	end
 	if doesFileExist(old) then os.rename(old, path) end
 	return false
+end
+
+local DL_RETRY = {}
+local function dl_after(ms, fn)
+	if type(fn) ~= 'function' then return end
+	DL_RETRY[#DL_RETRY + 1] = { due = os.clock() * 1000 + (ms or 0), fn = fn }
+	if not MODULE.Update._dl_worker then
+		MODULE.Update._dl_worker = true
+		lua_thread.create(function()
+			while true do
+				wait(100)
+				local now = os.clock() * 1000
+				local i = 1
+				while i <= #DL_RETRY do
+					if DL_RETRY[i].due <= now then
+						local t = table.remove(DL_RETRY, i)
+						pcall(t.fn)
+					else
+						i = i + 1
+					end
+				end
+			end
+		end)
+	end
 end
 
 local function download_file(url, path, key, on_done)
@@ -7568,7 +8879,7 @@ local function download_file(url, path, key, on_done)
 			local ltn12 = require('ltn12')
 			local f = assert(io.open(part, 'wb'))
 			local res, code = http.request{ method = 'GET', url = url, sink = ltn12.sink.file(f) }
-			f:close()
+			pcall(function() f:close() end)
 			if not res or tonumber(code) ~= 200 then error('HTTP ' .. tostring(code)) end
 		end)
 		if ok and validate_download(part, path, key) then
@@ -7581,17 +8892,21 @@ local function download_file(url, path, key, on_done)
 
 	local function attempt(n)
 		if n > 3 then return finish(false, 'max attempts') end
+		if key == 'helper' then
+			MODULE.Update.dl_attempt = n
+			MODULE.Update.dl_attempt_at = os.time()
+		end
 		local use_async = (key ~= 'logo' and key ~= 'news_img' and key ~= 'notify')
 		
 		if use_async then
 			local requested = pcall(asyncHttpRequest, 'GET', url, { timeout = 30 }, function(resp)
 				local body = resp and resp.text
 				if type(body) ~= 'string' or #body == 0 then
-					lua_thread.create(function() wait(1000 * n) attempt(n + 1) end); return
+					dl_after(1000 * n, function() attempt(n + 1) end); return
 				end
 				local f = io.open(part, 'wb')
 				if not f then
-					lua_thread.create(function() wait(1000 * n) attempt(n + 1) end); return
+					dl_after(1000 * n, function() attempt(n + 1) end); return
 				end
 				f:write(body)
 				f:close()
@@ -7605,13 +8920,20 @@ local function download_file(url, path, key, on_done)
 				else
 					print('[DL] валидация отклонила: ' .. tostring(verr))
 					pcall(os.remove, part)
-					lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+					local permanent = (verr == 'old version' or verr == 'not helper'
+						or verr == 'not lua' or verr == 'no version marker'
+						or verr == 'not image' or verr == 'not mp3')
+					if permanent then
+						finish(false, verr)
+					else
+						lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+					end
 				end
 			end, function(err)
 				print('[DL] сетевая ошибка: ' .. tostring(err))
-				lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+				dl_after(1000 * n, function() attempt(n + 1) end)
 			end)
-			if not requested then lua_thread.create(function() wait(1000 * n) attempt(n + 1) end) end
+			if not requested then dl_after(1000 * n, function() attempt(n + 1) end) end
 		else
 			local launched = pcall(downloadUrlToFile, url, part, function(_, status)
 				if status == 6 then
@@ -7619,16 +8941,16 @@ local function download_file(url, path, key, on_done)
 						if replace_file(part, path) then finish(true) else finish(false, 'rename') end
 					else
 						pcall(os.remove, part)
-						lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+						dl_after(1000 * n, function() attempt(n + 1) end)
 					end
 				elseif status == 4 then
 					pcall(os.remove, part)
-					lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+					dl_after(1000 * n, function() attempt(n + 1) end)
 				end
 			end)
 			if not launched then
 				pcall(os.remove, part)
-				lua_thread.create(function() wait(1000 * n) attempt(n + 1) end)
+				dl_after(1000 * n, function() attempt(n + 1) end)
 			end
 		end
 	end
@@ -7692,8 +9014,8 @@ function sync_libs(names, only_missing, on_done, blocking)
 			end
 			if not has_cmp then
 				need = true
-			else
-				need = not (local_ver and compare_versions(local_ver, remote_ver) >= 0)
+			elseif not (local_ver and compare_versions(local_ver, remote_ver) >= 0) then
+				need = true
 			end
 		end
 		if need then table.insert(jobs, { url = LIBS_BASE .. file, path = path }) end
@@ -7716,7 +9038,7 @@ function sync_libs(names, only_missing, on_done, blocking)
 		downloadFileFromUrlToPath(job.url, job.path, 'lib', function(ok, err)
 			if not ok then
 				failed = failed + 1
-				print('[LIBS] Провал: ' .. tostring(job.path) .. ' — ' .. tostring(err))
+				print('[LIBS] Провал: ' .. tostring(job.path) .. ' - ' .. tostring(err))
 			end
 			step()
 		end)
@@ -7734,36 +9056,53 @@ function sync_libs(names, only_missing, on_done, blocking)
 end
 
 function MODULE.Update.show_notice(force)
-	if not MODULE.Update.is_need_update then MODULE.Update.pending_show = false; return end
-	if MODULE.Update.Window[0] then return end
-	if not force and MODULE.Update.notice_shown then MODULE.Update.pending_show = false; return end
+	local U = MODULE.Update
+	if not U.is_need_update then U.pending_show = false return end
+	if U.Window[0] then U.pending_show = false return end
+	if not force and U.notice_shown then U.pending_show = false return end
 	if not isSampAvailable() or not sampIsLocalPlayerSpawned() or not is_account_fully_setup() then
-		MODULE.Update.pending_show = true
+		U.pending_show = true
 		return
 	end
-	MODULE.Update.print_update_messages()
-	MODULE.Update.popup_opened = false
-	MODULE.Update.Window[0] = true
-	MODULE.Update.notice_shown = true
-	MODULE.Update.pending_show = false
+	U.print_update_messages()
+	U.Window[0] = true
+	U.notice_shown = true
+	U.pending_show = false
 	play_sound()
 end
 function MODULE.Update.print_update_messages(auto_install)
-	notify('updates', ' ', message_color)
+	local n = settings.notifications
+	if type(n) == 'table' and n.updates == false then return end
+	local U = MODULE.Update
+	local ver = tostring(U.version or '')
+	local status = tostring(U.status or '')
+	local emergency = U.is_emergency == true
+	local prefix = '[' .. CHAT_PREFIX .. '] {ffffff}'
+
+	sampAddChatMessage(' ', message_color)
 	if auto_install then
-		notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Обнаружена новая версия хелпера ' .. message_color_hex .. MODULE.Update.version .. '{ffffff}. Начинаю автоматическую установку...', message_color)
+		sampAddChatMessage(prefix .. 'Обнаружена новая версия хелпера ' .. message_color_hex .. ver .. '{ffffff}. Начинаю автоматическую установку...', message_color)
 	else
-		notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Доступна новая версия хелпера ' .. message_color_hex .. MODULE.Update.version .. '{ffffff}!', message_color)
+		sampAddChatMessage(prefix .. 'Доступна новая версия хелпера ' .. message_color_hex .. ver .. '{ffffff}!', message_color)
 	end
-	notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Статус обновления: ' .. (MODULE.Update.status_color or '{FFFFFF}') .. (MODULE.Update.status or '') .. '{ffffff}!', message_color)
-	if MODULE.Update.is_emergency then
-		if auto_install then
-			notify('updates', '[' .. CHAT_PREFIX .. '] {FF0000}ВНИМАНИЕ: это аварийное обновление, исправляющее критические ошибки!', message_color)
-		else
-			notify('updates', '[' .. CHAT_PREFIX .. '] {FF0000}ВНИМАНИЕ: это аварийное обновление, его установка настоятельно рекомендуется!', message_color)
-		end
+	sampAddChatMessage(prefix .. 'Статус обновления: ' .. (U.status_color or '{FFFFFF}') .. status .. '{ffffff}!', message_color)
+	if emergency then
+		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {FF0000}ВНИМАНИЕ: это аварийное обновление, ' .. (auto_install and 'исправляющее критические ошибки!' or 'его установка настоятельно рекомендуется!'), message_color)
 	end
-	notify('updates', ' ', message_color)
+	sampAddChatMessage(' ', message_color)
+
+	net_toast((auto_install and ('Версия ' .. ver .. ' устанавливается автоматически.') or ('Доступна версия ' .. ver .. '.'))
+		.. (status ~= '' and (' Статус: ' .. status .. '.') or '')
+		.. (emergency and (auto_install and ' Аварийное: исправляет критические ошибки.' or ' Аварийное: установка настоятельно рекомендуется.') or ''),
+		{
+			chat = false,
+			key = 'upd|' .. ver,
+			title = emergency and 'Аварийное обновление' or 'Обновление хелпера',
+			tone = emergency and 'err' or 'info',
+			icon = emergency and 'TRIANGLE_EXCLAMATION' or 'DOWNLOAD',
+			ttl = emergency and 12 or (auto_install and 8 or 10),
+		}
+	)
 end
 function MODULE.Update.start_download()
 	if MODULE.Update.downloading or MODULE.Update.installing then return end
@@ -7773,12 +9112,14 @@ function MODULE.Update.start_download()
 	MODULE.Update.last_error = nil
 	MODULE.Update.download_start = os.time()
 	MODULE.Update.download_file = 'helper'
+	MODULE.Update.dl_attempt = 1
+	MODULE.Update.dl_attempt_at = os.time()
 	downloadFileFromUrlToPath(url, worked_dir .. '/Arizona Helper.lua.new', 'helper')
 	lua_thread.create(function()
-		local started = os.clock()
+		local started = os.time()
 		while MODULE.Update.downloading do
 			wait(1000)
-			if MODULE.Update.downloading and (os.clock() - started) > 180 then
+			if MODULE.Update.downloading and (os.time() - started) > 90 then
 				reset_update_state()
 				MODULE.Update.last_error = 'таймаут загрузки'
 				break
@@ -7933,7 +9274,7 @@ function check_update(manual)
 		MODULE.Update.libs, MODULE.Update.lib_versions = parse_libs_from_json(u, is_beta and u.beta_closed ~= true)
 		if MODULE.Update._libs_no_versions then
 			MODULE.Update._libs_no_versions = false
-			print('[UPD] версии пришли после проверки библиотек — запускаю догонку')
+			print('[UPD] версии пришли после проверки библиотек - запускаю догонку')
 			sync_libs(MODULE.Update.libs or DEFAULT_LIBS, true, function(ok, count)
 				print('[UPD] догонка: ok=' .. tostring(ok) .. ' count=' .. tostring(count))
 				if ok and (count or 0) > 0 then
@@ -7991,9 +9332,9 @@ function check_update(manual)
 		else
 			if manual then
 				if targetVer ~= "" and compare_versions(myVer, targetVer) == 0 then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У вас установлена последняя версия хелпера [' .. message_color_hex .. targetVer .. '{ffffff}]' .. (is_beta and ' (бета)' or '') .. '.', message_color)
+					notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}У вас установлена последняя версия хелпера [' .. message_color_hex .. targetVer .. '{ffffff}]' .. (is_beta and ' (бета)' or '') .. '.', message_color)
 				elseif not is_beta and stableVer ~= "" and compare_versions(myVer, stableVer) > 0 then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы являетесь тестировщиком версии (' .. message_color_hex .. myVer .. '{ffffff}). О всех багах пишите разработчику.', message_color)
+					notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Вы являетесь тестировщиком версии (' .. message_color_hex .. myVer .. '{ffffff}). О всех багах пишите разработчику.', message_color)
 				end
 			end
 		end
@@ -8013,10 +9354,18 @@ function check_resources()
 		pcall(os.remove, config_dir .. "/Resourse/notify.mp3")
 		downloadFileFromUrlToPath(RES_BASE .. 'notify.mp3', config_dir .. "/Resourse/notify.mp3", 'notify')
 	end
+	if type(ny_active) == 'function' and ny_active() and settings.ui.ny_logo ~= false then
+		local ny_path = config_dir .. '/Resourse/ny_logo.png'
+		if not doesFileExist(ny_path) or is_html_garbage(ny_path) then
+			pcall(os.remove, ny_path)
+			downloadFileFromUrlToPath(RES_BASE .. 'ny_logo.png', ny_path, 'logo')
+		end
+	end
 	local veh_path = modules and modules.vehicles and modules.vehicles.path
 	if veh_path and (not doesFileExist(veh_path) or is_html_garbage(veh_path)) then
 		pcall(os.remove, veh_path)
-		downloadFileFromUrlToPath(VEHICLES_BASE .. ((tonumber(getServerNumber()) > 300) and 'Rodina.json' or '.json'), veh_path, 'vehicles')
+		local srv_num = tonumber(getServerNumber()) or 0
+		downloadFileFromUrlToPath(VEHICLES_BASE .. (srv_num > 300 and 'Rodina.json' or 'Arizona.json'), veh_path, 'vehicles')
 	end
 	MODULE.Update._libs_no_versions = (type(MODULE.Update.lib_versions) ~= 'table')
 	local ok, count = sync_libs(MODULE.Update.libs or DEFAULT_LIBS, true, nil, true)
@@ -8031,134 +9380,21 @@ function check_resources()
 	return false
 end
 function import_fraction_data(mode)
-    local before_my = #modules.commands.data.commands.my
-    local before_manage = #modules.commands.data.commands_manage.my
-    
-    add_unique_cmd(modules.commands.data.commands.my, get_fraction_cmds(mode, false))
-    add_unique_cmd(modules.commands.data.commands_manage.my, get_fraction_cmds(mode, true))
-    
+    local function clone_list(list)
+        local result = {}
+        for _, item in ipairs(list or {}) do result[#result + 1] = copy_default_value(item) end
+        return result
+    end
+    modules.commands.data.commands.my = clone_list(get_fraction_cmds(mode, false))
+    modules.commands.data.commands_manage.my = clone_list(get_fraction_cmds(mode, true))
     add_default_notes(mode)
+    import_server_weapons()
+    initialize_weapon()
     import_data_from_old_helpers()
     save_module('commands')
     save_module('notes')
     modules.piemenu.data = get_fraction_pie(mode)
     save_module('piemenu')
-end
-function get_fraction_pie(mode)
-	local default = {
-		{
-			name = 'Время',
-			icon = 'CLOCK',
-			action = '/time'
-		},
-		{
-			name = 'Анимка',
-			icon = 'TOILET',
-			action = '/piss'
-		},
-		{
-			name = 'Т/С',
-			icon = 'CAR',
-			next = {
-				{
-					name = 'Ремка',
-					icon = '',
-					action = '/repcar'
-				},
-				{
-					name = 'Канистра',
-					icon = '',
-					action = '/fillcar'
-				}
-			}
-		},
-		{
-			name = 'Оружие',
-			icon = 'GUN',
-			action = '/gun'
-		}
-	}
-	local police = {
-		{
-			name = 'Кричалка',
-			icon = 'VOLUME_HIGH',
-			action = '/ss'
-		},
-		{
-			name = 'Миранда',
-			icon = '',
-			action = '/mr'
-		},
-		{
-			name = 'Траффик стоп',
-			icon = 'BULLHORN',
-			next = {
-				{
-					name = '10-55',
-					icon = '',
-					action = '/55'
-				},
-				{
-					name = '10-66',
-					icon = '',
-					action = '/66'
-				}
-			}
-		},
-		{
-			name = 'Тайзер',
-			icon = 'GUN',
-			action = '/t'
-		}
-	}
-	return (mode == 'police' or mode == 'fbi') and police or default
-end
-function get_fraction_cmds(selected, is_manage)
-	local cmds = {
-		{cmd='time', description='Посмотреть время',       text='/me взглянул{sex} на свои часы с гравировкой "{fraction}"&/time&/do На часах видно время {get_time}.', arg='', enable=false, waiting='2', bind='{}'},
-		{cmd='cure', description='Поднять игрока из стадии',text='/me наклоняется над человеком, и прощупывает его пульс на сонной артерии&/cure {id}&/do Пульс отсутствует.&/me начинает делать человеку непрямой массаж сердца, время от времени проверяя пульс&/do Спустя несколько минут сердце человека начало биться.&/do Человек пришел в сознание.&/todo Отлично*улыбаясь', arg='{id}', enable=true, waiting='2', bind='{}'},
-	}
-	local function append(t) for _, c in ipairs(t or {}) do cmds[#cmds+1] = c end end
-	local function remove_by_names(names)
-		local set = {}; for _, n in ipairs(names) do set[n] = true end
-		for i = #cmds, 1, -1 do if set[cmds[i].cmd] then table.remove(cmds, i) end end
-	end
-	if is_manage then
-		local mm = modules.commands.data.commands_manage
-		if     selected == 'mafia'  then append(mm.mafia)
-		elseif selected == 'ghetto' then append(mm.ghetto)
-		else
-			append(mm.goss)
-			if     selected == 'fbi'    then append(mm.goss_fbi)
-			elseif selected == 'prison' then append(mm.goss_prison)
-			elseif selected == 'gov'    then append(mm.goss_gov) end
-		end
-	else
-		local mc = modules.commands.data.commands
-		local routes = {
-			police   = {mc.police},
-			fbi      = {mc.police, mc.fbi, mc.mafia},
-			hospital = {mc.hospital},
-			smi      = {mc.smi},
-			army     = {mc.army},
-			prison   = {mc.prison, mc.army},
-			lc       = {mc.lc},
-			gov      = {mc.gov},
-			ins      = {mc.ins},
-			fd       = {mc.fd},
-			mafia    = {mc.mafia},
-			ghetto   = {mc.ghetto},
-			judge    = {mc.judge},
-		}
-		if routes[selected] then
-			for _, t in ipairs(routes[selected]) do append(t) end
-			if selected == 'fbi' then remove_by_names({'lead','unlead'}) end
-			if selected == 'hospital' and tonumber(getServerNumber()) > 300 then
-				remove_by_names({'hla','hlb','ant','pilot','medin','mt'})
-			end
-		end
-	end
-	return cmds
 end
 function add_unique_cmd(tbl, cmds)
     local added = 0
@@ -8217,10 +9453,13 @@ function import_data_from_old_helpers()
 		f:close()
 		return ok and data or nil
 	end
-	local function migrate_command_args(c)
-		local hasArgId = c.arg:find("{arg_id}", 1, true)
-		local hasArg2 = c.arg:find("{arg2}", 1, true)
-		local hasArg3 = c.arg:find("{arg3}", 1, true)
+    local function migrate_command_args(c)
+        if type(c) ~= 'table' then return c end
+        c.arg = tostring(c.arg or '')
+        c.text = tostring(c.text or '')
+        local hasArgId = c.arg:find("{arg_id}", 1, true)
+        local hasArg2 = c.arg:find("{arg2}", 1, true)
+        local hasArg3 = c.arg:find("{arg3}", 1, true)
 		if hasArg2 and hasArg3 then
 			c.arg = c.arg:gsub("{arg_id}", "{id}"):gsub("{arg2}", "{number}"):gsub("{arg3}", "{arg}")
 			c.text = c.text:gsub("{arg_id}", "{id}"):gsub("{arg2}", "{number}"):gsub("{arg3}", "{arg}")
@@ -8240,7 +9479,7 @@ function import_data_from_old_helpers()
 		if not data then return end
 		if data.note then
 			for _, n in ipairs(data.note) do
-				if not n.deleted then add_unique_note(n) end
+				if not n.deleted then add_unique_note(modules.notes.data, n) end
 			end
 		end
 		if data.commands then
@@ -8253,12 +9492,11 @@ function import_data_from_old_helpers()
 		if data.commands_manage then
 			for _, c in ipairs(data.commands_manage) do
 				if not c.deleted then
-					migrate_command_args(c)
 					add_unique_cmd(modules.commands.data.commands_manage.my, {migrate_command_args(c)})
 				end
 			end
 		end
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Импорт ваших команд (биндов) и заметок из ' .. message_color_hex .. folder .. '{ffffff} успешно завершен!', message_color)
+		net_toast('Импорт команд и заметок из ' .. message_color_hex .. folder .. '{ffffff} завершён.', { tone = 'ok', title = 'Импорт данных', icon = 'FILE_IMPORT' })
 		os.remove(settingsPath)
 	end
 	import_settings("SMI Helper")
@@ -8270,9 +9508,9 @@ function import_data_from_old_helpers()
 			local n = readJsonSafe(notesPath)
 			if n and n.note then
 				for _, note in ipairs(n.note) do
-					if not note.deleted then add_unique_note(note) end
+					if not note.deleted then add_unique_note(modules.notes.data, note) end
 				end
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Импорт ваших заметок из ' .. message_color_hex .. folder .. ' Helper {ffffff} успешно завершен!', message_color)
+				net_toast('Импорт заметок из ' .. message_color_hex .. folder .. ' Helper {ffffff} завершён.', { tone = 'ok', title = 'Импорт данных', icon = 'FILE_IMPORT' })
 				os.remove(notesPath)
 			end
 		end
@@ -8294,7 +9532,7 @@ function import_data_from_old_helpers()
 						end
 					end
 				end
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Импорт ваших команд (биндов) из ' .. message_color_hex .. folder .. ' Helper {ffffff} успешно завершен!', message_color)
+				net_toast('Импорт команд из ' .. message_color_hex .. folder .. ' Helper {ffffff} завершён.', { tone = 'ok', title = 'Импорт данных', icon = 'FILE_IMPORT' })
 				os.remove(cmdsPath)
 			end
 		end
@@ -8306,7 +9544,7 @@ function import_data_from_old_helpers()
 		local p = base .. "/" .. folder .. "/" .. file
 		if readJsonSafe(p) then 
 			os.rename(p, target)
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Импорт "' .. file .. '" из ' .. message_color_hex .. folder .. '{ffffff} успешно завершен!', message_color)
+			net_toast('Импорт "' .. file .. '" из ' .. message_color_hex .. folder .. '{ffffff} завершён.', { tone = 'ok', title = 'Импорт данных', icon = 'FILE_IMPORT' })
 		end
 	end
 	safeMove("SMI Helper", "Ads.json", modules.ads_history.path)
@@ -8318,9 +9556,28 @@ function delete_old_helpers()
 	local current_path = thisScript().path:gsub('\\','/')
     local correct_path = worked_dir .. "/Arizona Helper.lua"
 	if current_path ~= correct_path then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Исправляю название файла хелпера для корректной работы обновлений...', message_color)
-        if doesFileExist(correct_path) then os.remove(correct_path) end
-        os.rename(current_path, correct_path)
+        local fname = current_path:match('[^/]+$') or current_path
+        local is_alias = fname:lower():match('^arizona[ _%.]helper.*%.lua$')
+        if is_alias then
+            local bak_dir = config_dir .. '/Backup/Other'
+            if not doesDirectoryExist(bak_dir) then createDirectory(bak_dir) end
+            local bak_path = bak_dir .. '/Arizona Helper.lua.previous.bak'
+            if doesFileExist(correct_path) then
+                if doesFileExist(bak_path) then pcall(os.remove, bak_path) end
+                pcall(os.rename, correct_path, bak_path)
+            end
+            local renamed = pcall(os.rename, current_path, correct_path)
+            if not renamed or not doesFileExist(correct_path) then
+                local copied = pcall(copy_file, current_path, correct_path)
+                if copied and doesFileExist(correct_path) then pcall(os.remove, current_path); renamed = true end
+            end
+            if renamed and doesFileExist(correct_path) then
+                net_toast('Файл переименован в ' .. message_color_hex .. 'Arizona Helper.lua' .. '{ffffff} - обновления будут работать корректно.', { tone = 'ok', title = 'Файл хелпера', icon = 'FILE_PEN' })
+            else
+                if doesFileExist(bak_path) and not doesFileExist(correct_path) then pcall(os.rename, bak_path, correct_path) end
+                net_toast('Не удалось переименовать файл. Закройте игру, переименуйте его в Arizona Helper.lua и запустите снова.', { tone = 'err', title = 'Файл хелпера', icon = 'TRIANGLE_EXCLAMATION', ttl = 12 })
+            end
+        end
     end
 
 	local old_helpers = {"Justice", "Hospital", "SMI", "AS", "FD", "GOV", "Government", "Mafia", "Prison"}
@@ -8362,13 +9619,14 @@ function delete_helper_data(checker)
 		os.remove(ACCOUNTS_BASE .. "/Vehicles.json")
 		os.remove(ACCOUNTS_BASE .. "/Resourse/notify.mp3")
 		os.remove(ACCOUNTS_BASE .. "/Resourse/logo.png")
+		os.remove(ACCOUNTS_BASE .. "/Resourse/ny_logo.png")
 		os.remove(ACCOUNTS_BASE .. "/Accounts.json")
 		pcall(removeDirectory, ACCOUNTS_BASE .. '/Resourse')
 		pcall(removeDirectory, ACCOUNTS_BASE)
 		os.remove(worked_dir .. '/.Arizona Helper Handler.lua')
 		os.remove(worked_dir .. '/Arizona Helper.lua')
 		os.remove(thisScript().path)
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Хелпер полностью удалён с вашего устройства!', message_color)
+		net_toast('Хелпер полностью удалён с вашего устройства.', { tone = 'ok', title = 'Удаление', icon = 'TRASH_CAN' })
 		lua_thread.create(function()
 			wait(500)
 			reload_script = true
@@ -8376,7 +9634,7 @@ function delete_helper_data(checker)
 		end)
 	else
 		save_module('accounts')
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Перезагрузка хелпера...', message_color)
+		net_toast('Данные сброшены. Перезагрузка хелпера...', { tone = 'ok', title = 'Сброс', icon = 'CLOCK_ROTATE_LEFT' })
 		lua_thread.create(function()
 			wait(500)
 			reload_script = true
@@ -8390,43 +9648,58 @@ if isMode('police') or isMode('fbi') then
 		local rank = (isMode('fbi') and 4 or 5)
 		if (modules.player.data.fraction_rank_number >= rank) then
 			MODULE.SumMenu.form_su = id .. ' ' .. lvl .. ' ' .. reason
-			sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Используйте ' .. message_color_hex .. '/givefsu ' .. playerID .. '{ffffff} чтобы выдать розыск по запросу офицера ' .. message_color_hex .. name, message_color)
+			notify('wanted', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Используйте ' .. message_color_hex .. '/givefsu ' .. playerID .. '{ffffff} чтобы выдать розыск по запросу офицера ' .. message_color_hex .. name, message_color)
 			play_sound()
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Для выдачи розыска по запросу нужно иметь ' .. rank .. '-й ранг, но вы только ' .. modules.player.data.fraction_rank_number .. '-й ранг :(', message_color)
+			notify('wanted', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Для выдачи розыска по запросу нужен ' .. rank .. '-й ранг, у вас ' .. modules.player.data.fraction_rank_number .. '-й.', message_color)
 		end
 	end
 end
 if isMode('hospital') then
 	function heal_handler(nick, id, message)
-		if (nick and id and message and tonumber(id) ~= select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))) then
-			local function check_end_time()
-				lua_thread.create(function()
-					wait(5000)
-					if MODULE.HealChat.bool then
-						MODULE.HealChat.Window[0] = false
-						MODULE.HealChat.bool = false
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы не успели вылечить игрока ' .. sampGetPlayerNickname(id), message_color)
-					end
-				end)
-			end
-			for hello_bro, keyword in ipairs(MODULE.HealChat.worlds) do
-				if (message:rupper():find(keyword:rupper())) then
-					if IS_MOBILE then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Чтоб вылечить игрока ' .. sampGetPlayerNickname(id) .. ', в течении 5-ти секунд нажмите кнопку', message_color)
-						MODULE.HealChat.player_id = id
-						MODULE.HealChat.bool = true
-						MODULE.HealChat.Window[0] = true
-						check_end_time()
-					elseif hotkey_ok then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Чтобы вылечить игрока ' .. sampGetPlayerNickname(id) .. ' нажмите ' .. message_color_hex .. getNameKeysFrom(settings.binds.action) .. ' {ffffff}в течении 5-ти секунд!', message_color)
-						show_notify('info', 'Arizona Helper', 'Нажмите ' .. getNameKeysFrom(settings.binds.action) .. ' чтобы быстро вылечить игрока', 5000)
-						MODULE.HealChat.player_id = id
-						MODULE.HealChat.bool = true
-						check_end_time()
+		local player_id = tonumber(id)
+		if not (nick and player_id and message) then return end
+		if player_id == select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)) then return end
+		local function check_end_time(token)
+			lua_thread.create(function()
+				wait(5000)
+				if MODULE.HealChat.bool and MODULE.HealChat.token == token then
+					MODULE.HealChat.Window[0] = false
+					MODULE.HealChat.bool = false
+					MODULE.HealChat.token = nil
+					local target_nick = sampIsPlayerConnected(player_id) and sampGetPlayerNickname(player_id) or "игрока"
+					notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Время на лечение ' .. target_nick .. ' истекло.', message_color)
+				end
+			end)
+		end
+		for _, keyword in ipairs(MODULE.HealChat.worlds or {}) do
+			if message:rupper():find(keyword:rupper(), 1, true) then
+				local target_nick = sampGetPlayerNickname(player_id) or "игрока"
+				local token = os.clock()
+				if settings.mh.heal_in_chat.auto_heal == true then
+					local now = os.clock()
+					if not MODULE.HealChat.last_auto_heal or (now - MODULE.HealChat.last_auto_heal) >= 3 then
+						MODULE.HealChat.last_auto_heal = now
+						find_and_use_command("/heal {id}", player_id)
+						notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-хил: вылечен ' .. target_nick .. ' [' .. player_id .. ']', message_color)
+					else
+						notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-хил: кулдаун, пропуск ' .. target_nick, message_color)
 					end
 					return
 				end
+				MODULE.HealChat.player_id = player_id
+				MODULE.HealChat.bool = true
+				MODULE.HealChat.token = token
+				if IS_MOBILE then
+					notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. target_nick .. ' просит лечение - нажмите кнопку в течение 5 секунд.', message_color)
+					MODULE.HealChat.Window[0] = true
+					check_end_time(token)
+				elseif hotkey_ok then
+					local action_key = getNameKeysFrom(settings.binds.action)
+					notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. target_nick .. ' просит лечение - нажмите ' .. message_color_hex .. action_key .. ' {ffffff}в течение 5 секунд.', message_color)
+					check_end_time(token)
+				end
+				return
 			end
 		end
 	end
@@ -8447,8 +9720,10 @@ if isMode('fd') then
 						MODULE.Fires.lvl = 1
 					end
 				end
-				if settings.fd.doklads.togo then
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', выехал' .. MODULE.Binder.tag.sex() .. ' на ' .. MODULE.Fires.location .. ' ' .. MODULE.Fires.lvl .. ' степени опасности')
+				if fd_doklad_on('togo') then
+					if not report_send('fires', 'togo') then
+						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', выехал' .. MODULE.Binder.tag.sex() .. ' на ' .. MODULE.Fires.location .. ' ' .. MODULE.Fires.lvl .. ' степени опасности')
+					end
 				end
 				return
 			else
@@ -8460,7 +9735,7 @@ end
 if isMode('smi') then
 	function try_send_ad(text)
 		if text == '' then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Нельзя отправить пустое обьявление!', message_color)
+			net_toast('Нельзя отправить пустое объявление.', { tone = 'warn', title = 'Объявление', icon = 'NEWSPAPER' })
 			play_sound()
 			return false
 		end
@@ -8471,7 +9746,7 @@ if isMode('smi') then
 			MODULE.SmiEdit.last_ad_text = text
 		end
 		if MODULE.SmiEdit.ad_repeat_count >= 51 then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось отправить обьяву, у вас слишком много спец.символов (цифры/точки/кавычки)!', message_color)
+			net_toast('Объявление не отправлено: слишком много спецсимволов (цифры, точки, кавычки).', { tone = 'err', title = 'Объявление', icon = 'NEWSPAPER' })
 			play_sound()
 			MODULE.SmiEdit.last_ad_text = ''
 			MODULE.SmiEdit.ad_repeat_count = 0
@@ -8486,8 +9761,7 @@ if isMode('smi') then
 					end
 				end
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сломался файл ' .. modules.ads_history.path, message_color)
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Удалите его, либо если шарите, то найдите ошибку и исправьте (файл в кодировке 1251)', message_color)
+				net_toast('Повреждён файл истории объявлений: ' .. tostring(modules.ads_history.path) .. '. Удалите его или исправьте ошибку (кодировка CP1251).', { tone = 'err', title = 'История объявлений', icon = 'TRIANGLE_EXCLAMATION', ttl = 12 })
 				play_sound()
 			end
 			return false
@@ -8498,6 +9772,148 @@ if isMode('smi') then
 		return true
 	end
 end
+function smi_history_find(ad_text, from)
+    if type(ad_text) ~= 'string' or ad_text == '' or not modules.ads_history or not modules.ads_history.data then return nil end
+    local fallback = nil
+    for _, ad in ipairs(modules.ads_history.data) do
+        if ad and ad.text == ad_text and ad.my_text and ad.my_text ~= '' then
+            local same_from = (ad.from == nil or ad.from == '' or from == nil or from == '' or ad.from == from)
+            if same_from and not ad.stolen then return ad end
+            if same_from and not fallback then fallback = ad end
+        end
+    end
+    return fallback
+end
+function smi_lua_generate_ad(raw)
+    local text = tostring(raw or ''):gsub('{[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]}', ' '):gsub('%s+', ' '):gsub('^%s+', ''):gsub('%s+$', '')
+    if text == '' then return nil end
+    local hash = 0
+    for i = 1, #text do hash = (hash * 31 + text:byte(i)) % 1000003 end
+    local prefixes = {'Актуально! ', 'Срочно! ', 'Предложение: ', 'Внимание! '}
+    local suffixes = {' Пишите в ЛС.', ' Подробности в личных сообщениях.', ' Торг уместен.', ' Рассмотрю предложения.'}
+    local out = text
+    local low = out:lower()
+    if not low:match('^(срочно|актуально|внимание|предложение)') then out = prefixes[(hash % #prefixes) + 1] .. out end
+    if not out:match('[%.%!%?]$') then out = out .. '.' end
+    local low2 = out:lower()
+    if not low2:find('пишите', 1, true) and not low2:find('подробности', 1, true) and not low2:find('торг', 1, true) and not low2:find('рассмотрю', 1, true) then out = out .. suffixes[((math.floor(hash / 7)) % #suffixes) + 1] end
+    if #out > 255 then out = out:sub(1, 254) end
+    return out
+end
+function smi_ai_generate(source, callback)
+    if type(source) ~= 'string' or source == '' then return false end
+    if MODULE.Network and type(MODULE.Network.generate_ad) == 'function' then
+        local ok = pcall(MODULE.Network.generate_ad, source, function(text, err)
+            if text and text ~= '' then callback(text, nil) else local fallback = smi_lua_generate_ad(source); callback(fallback and u8(fallback) or nil, err) end
+        end)
+        if ok then return true end
+    end
+    local text = smi_lua_generate_ad(source)
+    if text then callback(u8(text), nil) return true end
+    return false
+end
+
+---------------------------------------------[ CAMHACK LIB ]---------------------------------------
+local camhack_lib_ok, camhack_lib = pcall(require, 'arizona_camhack')
+if camhack_lib_ok and type(camhack_lib) == 'table' and type(camhack_lib.init) == 'function' then
+    local ok_init = camhack_lib.init({
+        MODULE = MODULE, settings = settings, modules = modules,
+        save_settings = save_settings, save_module = save_module,
+        hotkey = hotkey_ok and hotkey or nil, hotkey_ok = hotkey_ok,
+        IS_MOBILE = IS_MOBILE, CHAT_PREFIX = CHAT_PREFIX, message_color = message_color,
+        decodeJson = decodeJson,
+    })
+    if ok_init then MODULE.CamHackLib = camhack_lib else camhack_lib_ok = false end
+end
+if not camhack_lib_ok then
+    settings.general.camhack = false
+    print('Не удалось загрузить lib/arizona_camhack.lua')
+end
+
+-------------------------------------------[ FINKOVOZ ]-------------------------------------------
+function MODULE.Finkovoz.prepare(auto_route)
+	local rows = {}
+	for _, row in ipairs(MODULE.Finkovoz.income) do
+		local catalog_entry = MODULE.Finkovoz.catalog[row.id]
+		local name = catalog_entry and catalog_entry.name or ''
+		rows[#rows + 1] = {
+			id = row.id, label = row.id .. ' | ' .. (name ~= '' and name or u8(row.name)),
+			profit = '$' .. MODULE.Finkovoz.format_amount(row.profit),
+			position = catalog_entry and catalog_entry.coordinates
+		}
+	end
+	return {rows = rows}
+end
+function MODULE.Finkovoz.update_recommendation(now)
+	if not MODULE.Finkovoz.candidates then
+		MODULE.Finkovoz.candidates = MODULE.Finkovoz.prepare()
+		MODULE.Finkovoz.display = nil
+	end
+	if MODULE.Finkovoz.display and now - MODULE.Finkovoz.display.at < MODULE.Finkovoz.refresh_interval then return end
+
+	local x, y, z = getCharCoordinates(PLAYER_PED)
+	local origin = {x = x, y = y, z = z}
+	for _, business in ipairs(MODULE.Finkovoz.candidates.rows) do
+		if business.position then business.distance = MODULE.Finkovoz.distance(origin, business.position) end
+	end
+
+	if settings.mafia.finkovozka.auto_route then table.sort(MODULE.Finkovoz.candidates.rows, function(a, b) return (a.distance or math.huge) < (b.distance or math.huge) end) end
+	MODULE.Finkovoz.display = {at = now, rows = MODULE.Finkovoz.candidates.rows}
+end
+function save_screenshot()
+	if MODULE._shot_busy then return false end
+	MODULE._shot_busy = true
+	if not IS_MOBILE then
+		setVirtualKeyDown(119, true) -- F8
+		wait(60)
+		setVirtualKeyDown(119, false)
+		MODULE._shot_busy = false
+		return true
+	end
+	local loaded, screenshot = pcall(require, 'android.screenshot')
+	if not loaded then
+		MODULE._shot_busy = false
+		print('[Screenshot] ' .. tostring(screenshot))
+		net_toast('Установите библиотеку скриншотов в monetloader/lib или обновите лаунчер.', { tone = 'err', title = 'Скриншот', icon = 'CAMERA' })
+		return false
+	end
+	local saved, reason = screenshot.save(function() return MODULE.Binder.state.isStop end)
+	MODULE._shot_busy = false
+	if MODULE.Binder.state.isStop then return false end
+	if saved then
+		net_toast('Скриншот сохранён в галерею: Pictures/Arizona Helper.', { tone = 'ok', title = 'Скриншот', icon = 'CAMERA' })
+	else
+		net_toast(reason and u8:decode(reason) or 'Не удалось сохранить скриншот.', { tone = 'err', title = 'Скриншот', icon = 'CAMERA' })
+	end
+	return saved
+end
+function import_server_weapons()
+	local m = modules.weapon
+	if not m or type(m.data) ~= 'table' then return false end
+	local data = m.data
+	local num = tonumber(getServerNumber()) or 0
+	local weapons = (num > 300) and data.list_rodina or data.list_arizona
+	if type(weapons) ~= 'table' or type(data.list) ~= 'table' then return false end
+	local have = {}
+	for _, w in ipairs(data.list) do
+		if type(w) == 'table' and w.id ~= nil then have[w.id] = true end
+	end
+	local added = 0
+	for _, w in ipairs(weapons) do
+		if type(w) == 'table' and w.id ~= nil and not have[w.id] then
+			add_unique_weapon(data.list, w)
+			have[w.id] = true
+			added = added + 1
+		end
+	end
+	if added == 0 then return false end
+	return save_module('weapon')
+end
+function add_unique_weapon(list, weapon)
+	for _, existing in ipairs(list) do if existing.id == weapon.id then return false end end
+	table.insert(list, weapon)
+end
+
 ------------------------------------------[ CROSSHAIR ]-------------------------------------------
 local CROSSHAIR_OFFSETS = {
 	x86   = { r = { 0x58E301, 0x58E3DA, 0x58E433, 0x58E47C }, g = { 0x58E2F6, 0x58E3D1, 0x58E42A, 0x58E473 },
@@ -8549,6 +9965,212 @@ function isActiveCrosshairMode()
     end
     return memory_ok and memory.getint16(0xB6F1A8, false) == 53
 end
+----------------------------------------------[ LOGO ]----------------------------------------------
+local LOGO = {
+	tex = nil, path = nil, failed = false, err = nil, tried_at = 0,
+	safe = nil, sig = nil, old = nil,
+	ny_checked = 0, ny_cached = nil, ny_skip_until = 0,
+	_warm_reg = false,
+}
+
+function logo_frame()
+	local ok, fc = pcall(imgui.GetFrameCount)
+	return (ok and type(fc) == 'number') and fc or 0
+end
+
+function logo_probe(path)
+	local f = io.open(path, 'rb')
+	if not f then return nil end
+	local head = f:read(8) or ''
+	local size = f:seek('end') or 0
+	f:close()
+	return { png = (head == '\137PNG\r\n\26\n'), sig = size .. ':' .. head }
+end
+
+function logo_is_png(path)
+	local p = logo_probe(path)
+	return p ~= nil and p.png == true
+end
+
+function logo_sig(path)
+	local p = logo_probe(path)
+	return p and p.sig or nil
+end
+
+function try_create_texture(path)
+	local ok, tex, terr = pcall(imgui.CreateTextureFromFile, path)
+	if ok and tex ~= nil and type(tex) ~= 'string' then return tex end
+	return nil, (type(terr) == 'string' and terr) or (type(tex) == 'string' and tex) or 'unknown'
+end
+
+function logo_temp_copy(path, sig)
+	local temp = os.getenv('TEMP') or os.getenv('TMP')
+	if not temp then return nil end
+	local sname = 'helper'
+	pcall(function()
+		local s = thisScript()
+		sname = tostring(s.thisScriptName or s.name or 'helper')
+	end)
+	sname = sname:gsub('[^%w%.%-]', '')
+	local tag = (path:match('[^/\\]+$') or 'logo.png'):gsub('%.png$', ''):gsub('[^%w%.%-]', '')
+	local safe = temp .. '/ah_' .. tag .. '_' .. sname .. '.png'
+	if LOGO.safe ~= safe or LOGO.sig ~= sig or not doesFileExist(safe) then
+		local copied = pcall(function()
+			local f = assert(io.open(path, 'rb'))
+			local d = assert(f:read('*a'))
+			f:close()
+			local g = assert(io.open(safe, 'wb'))
+			assert(g:write(d))
+			g:close()
+		end)
+		if not copied then return nil end
+		LOGO.safe, LOGO.sig = safe, sig
+	end
+	return doesFileExist(safe) and safe or nil
+end
+
+function logo_load(path)
+	local probe = logo_probe(path)
+	if not probe then return nil, 'Файл не найден' end
+	if not probe.png then return nil, 'Файл повреждён (не PNG)' end
+
+	local tex, err = try_create_texture(path)
+	if tex then return tex end
+	local last_err = err
+
+	local alt = path:gsub('/', '\\')
+	if alt ~= path then
+		tex, err = try_create_texture(alt)
+		if tex then return tex end
+		last_err = err
+	end
+
+	local safe = logo_temp_copy(path, probe.sig)
+	if safe then
+		tex, err = try_create_texture(safe)
+		if tex then return tex end
+		last_err = err
+	end
+	return nil, tostring(last_err or 'unknown')
+end
+
+function ny_logo_path()
+	if settings.ui.ny_logo == false then return nil end
+	if type(ny_active) ~= 'function' or not ny_active() then return nil end
+	local p = config_dir .. '/Resourse/ny_logo.png'
+	local probe = logo_probe(p)
+	if not probe or not probe.png then return nil end
+	return p
+end
+
+function ny_pick()
+	local now = os.time()
+	if LOGO.ny_checked > 0 and now - LOGO.ny_checked < 5 then return LOGO.ny_cached end
+	LOGO.ny_checked = now
+	LOGO.ny_cached = nil
+	if now >= (LOGO.ny_skip_until or 0) then
+		local ok, p = pcall(ny_logo_path)
+		if ok and type(p) == 'string' and p ~= '' then LOGO.ny_cached = p end
+	end
+	return LOGO.ny_cached
+end
+
+function logo_release_pending()
+	local old = LOGO.old
+	if not old then return end
+	if logo_frame() <= old.frame then return end
+	if type(imgui.DestroyTexture) == 'function' then pcall(imgui.DestroyTexture, old.tex) end
+	LOGO.old = nil
+end
+
+function ensure_helper_logo()
+	logo_release_pending()
+	local main = config_dir .. '/Resourse/logo.png'
+	local want = ny_pick() or main
+
+	if LOGO.tex and LOGO.path == want then return true end
+	if LOGO.tex then
+		if LOGO.old then return true end
+		LOGO.old = { tex = LOGO.tex, frame = logo_frame() }
+		LOGO.tex, LOGO.path, LOGO.safe, LOGO.sig = nil, nil, nil, nil
+		LOGO.failed, LOGO.err = false, nil
+	end
+
+	local now = os.time()
+	if LOGO.failed and (now - LOGO.tried_at) < 2 then return false end
+	LOGO.tried_at = now
+
+	local tex, err = logo_load(want)
+	if not tex and want ~= main then
+		LOGO.ny_skip_until = now + 60
+		LOGO.ny_checked = 0
+		print('не удалось создать новогодний логотип: ' .. tostring(err))
+		want = main
+		tex, err = logo_load(want)
+	end
+
+	if tex then
+		LOGO.tex, LOGO.path, LOGO.failed, LOGO.err = tex, want, false, nil
+		return true
+	end
+	LOGO.failed, LOGO.err = true, err
+	return false
+end
+
+function logo_release_all()
+	local destroy = imgui.DestroyTexture
+	if type(destroy) == 'function' then
+		if LOGO.tex then pcall(destroy, LOGO.tex) end
+		if LOGO.old and LOGO.old.tex then pcall(destroy, LOGO.old.tex) end
+	end
+	LOGO.tex, LOGO.old, LOGO.path = nil, nil, nil
+end
+
+function logo_prewarm()
+	if LOGO._warm_reg then return end
+	LOGO._warm_reg = true
+	local tries = 0
+	imgui.OnFrame(function()
+		if LOGO.tex then return false end
+		tries = tries + 1
+		return tries <= 600
+	end, function()
+		pcall(ensure_helper_logo)
+	end)
+end
+
+function draw_helper_logo(w, h, child_id)
+	if ensure_helper_logo() then
+		if pcall(imgui.Image, LOGO.tex, imgui.ImVec2(w, h)) then return end
+		if not LOGO.old then
+			LOGO.old = { tex = LOGO.tex, frame = logo_frame() }
+		end
+		LOGO.tex, LOGO.path = nil, nil
+		LOGO.failed, LOGO.err = true, 'Ошибка отрисовки'
+	else
+		if not LOGO._err_logged and LOGO.err then
+			LOGO._err_logged = true
+			print('не удалось создать логотип: ' .. tostring(LOGO.err))
+		end
+	end
+	if imgui.BeginChild(child_id or '##logo_fail', imgui.ImVec2(w, h), true) then
+		imgui.NewLine()
+		imgui.CenterTextDisabled(u8'Не удалось загрузить логотип хелпера')
+		if LOGO.err then imgui.CenterTextDisabled(u8('Ошибка: ' .. LOGO.err)) end
+		imgui.CenterTextDisabled(u8'Включите VPN или скачайте файлы вручную')
+		imgui.CenterUnderlineText('github.com/GreenTechYT/arizona-helper-unlimited')
+		if imgui.IsItemClicked() then openLink('https://github.com/GreenTechYT/arizona-helper-unlimited/tree/main/Resourse') end
+		imgui.Spacing()
+		if imgui.CenterButton(fa.ARROWS_ROTATE .. u8' Повторить') then
+			LOGO.failed, LOGO.tex = false, nil
+			LOGO.ny_checked, LOGO.ny_skip_until = 0, 0
+			LOGO._err_logged = false
+		end
+		imgui.EndChild()
+	end
+end
+
+logo_prewarm()
 ---------------------------------------------[ EVENTS ]---------------------------------------------
 function emulationCEF(str)
 	local bs = raknetNewBitStream()
@@ -8574,16 +10196,16 @@ function visualCEF(str, is_encoded)
 	raknetEmulPacketReceiveBitStream(220, bs)
 	raknetDeleteBitStream(bs)
 end
-function show_notify(type, title, text, time)
-    local function escape_js(s)
-        return s:gsub("\\", "\\\\"):gsub('"', '\\"')
-    end
-    local safe_type = escape_js(type)
-    local safe_title = escape_js(title)
-    local safe_text = escape_js(text)
-    local safe_time = tostring(time)
-    local str = ('window.executeEvent("event.notify.initialize", "[\\"%s\\", \\"%s\\", \\"%s\\", \\"%s\\"]");'):format(safe_type, safe_title, safe_text, safe_time)
-    visualCEF(str, true)
+function show_notify(ntype, title, text, time)
+	local n = settings.notifications
+	local f = (type(n) == 'table' and n.overlay == false) and nil or notify_api('cef')
+	if f then return f(ntype, title, text, time) end
+	local function esc(s)
+		s = tostring(s or '')
+		return s:gsub('\\', '\\\\'):gsub('"', '\\"'):gsub('\n', '\\n'):gsub('\r', '\\r'):gsub('\t', '\\t')
+	end
+	visualCEF(('window.executeEvent("event.notify.initialize", "[\\"%s\\", \\"%s\\", \\"%s\\", \\"%s\\"]");'):format(
+		esc(ntype), esc(title), esc(text), tostring(time)), true)
 end
 function sampev.onShowTextDraw(id, data)
 	if not terms_gate then return end
@@ -8591,12 +10213,13 @@ function sampev.onShowTextDraw(id, data)
 		sampAddChatMessage('[ShowTextDraw] {ffffff}ID ' .. id .. " | Text " .. data.text .. ' | ModelID ' .. data.modelId .. " |", message_color)
 		print("[ShowTextDraw] ID " .. id .. " | Text " .. data.text .. ' | ModelID ' .. data.modelId .. " |")
 	end
-	if data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~r~Sport!') then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Активирован режим езды Sport!', message_color)
+	local td_text = tostring(data and data.text or '')
+	if td_text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~r~Sport!') then
+		net_toast('Активирован режим езды Sport.', { tone = 'info', title = 'Стиль езды', icon = 'GAUGE_HIGH' })
 		return false
 	end
-	if data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~g~Comfort!') then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Активирован режим езды Comfort!', message_color)
+	if td_text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~g~Comfort!') then
+		net_toast('Активирован режим езды Comfort.', { tone = 'info', title = 'Стиль езды', icon = 'GAUGE_HIGH' })
 		return false
 	end
 end
@@ -8635,7 +10258,9 @@ function MODULE.AutoSU.request(id, stars, reason)
 			return
 		end
 	end
-	sampSendChat('/r Прошу обьявить в розыск ' .. tostring(stars) .. ' степени дело N' .. tostring(id) .. '. Причина: ' .. reason)
+	if not send_misc_report('su_request', { stars = stars, id = id, reason = reason }) then
+		sampSendChat('/r Прошу обьявить в розыск ' .. tostring(stars) .. ' степени дело N' .. tostring(id) .. '. Причина: ' .. reason)
+	end
 end
 function MODULE.AutoSU.send(id)
 	local stars = MODULE.AutoSU.stars()
@@ -8677,18 +10302,20 @@ function sampev.onSendTakeDamage(playerId,damage,weapon)
 	if playerId ~= 65535 then
 		local selfId = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
 		if isParamSampID(playerId) and tonumber(playerId) ~= selfId and tonumber(playerId) ~= 0 and weapon then
-			if damage and tonumber(damage) and tonumber(damage) > 0 then pcall(MODULE.AutoSU.trigger, playerId) end
+			if damage and tonumber(damage) and tonumber(damage) > 0 and type(MODULE.AutoSU) == 'table' and type(MODULE.AutoSU.trigger) == 'function' then
+				pcall(MODULE.AutoSU.trigger, playerId)
+			end
 			local weapon_name = get_name_weapon(weapon)
 			if weapon_name then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '] напал на вас используя ' .. weapon_name .. '['.. weapon .. ']!', message_color)
+				notify('auto_su', '[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '] напал на вас, используя ' .. weapon_name .. '[' .. weapon .. '].', message_color)
 				if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 					if ((MODULE.Patrool.Window[0]) and (MODULE.Patrool.ComboCode[0] ~= 1)) then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color)
+						notify('patrool', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Ситуационный код изменён на CODE 0.', message_color)
 						MODULE.Patrool.ComboCode[0] = 1
 						MODULE.Patrool.code = 'CODE 0'
 					end
 					if ((MODULE.Post.Window[0]) and (MODULE.Post.ComboCode[0] ~= 1)) then
-						sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Ваш ситуационный код изменён на CODE 0.', message_color)
+						notify('post', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Ситуационный код изменён на CODE 0.', message_color)
 						MODULE.Post.ComboCode[0] = 1
 						MODULE.Post.code = 'CODE 0'
 					end
@@ -8696,9 +10323,16 @@ function sampev.onSendTakeDamage(playerId,damage,weapon)
 						if not MODULE.Binder.state.isActive then
 							lua_thread.create(function()
 								MODULE.Binder.state.isActive = true
-								sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL. ' .. (weapon ~= 0 and 'Нахожусь под огнём' or 'На меня напали') .. ' в районе ' .. MODULE.Binder.tag.get_area() .. ' (' .. MODULE.Binder.tag.get_square() .. '), состояние CODE 0!')
-								wait(2000)
-								sampSendChat('/rb Нападающий: ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '], он(-а) использует ' .. weapon_name .. '!')
+								if not send_misc_report('code0', {
+									attack_verb = (weapon ~= 0 and 'Нахожусь под огнём' or 'На меня напали'),
+									attacker = sampGetPlayerNickname(playerId),
+									attacker_id = playerId,
+									weapon = weapon_name,
+								}) then
+									sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL. ' .. (weapon ~= 0 and 'Нахожусь под огнём' or 'На меня напали') .. ' в районе ' .. MODULE.Binder.tag.get_area() .. ' (' .. MODULE.Binder.tag.get_square() .. '), состояние CODE 0!')
+									wait(2000)
+									sampSendChat('/rb Нападающий: ' .. sampGetPlayerNickname(playerId) .. '[' .. playerId .. '], он(-а) использует ' .. weapon_name .. '!')
+								end
 								MODULE.Binder.state.isActive = false
 							end)
 						end
@@ -8716,13 +10350,13 @@ function sampev.onSendGiveDamage(playerId, damage, weapon, bodypart)
 	end
 end
 MODULE.Mentions = MODULE.Mentions or {}
-local function mention_my_id()
+function mention_my_id()
 	local ok, id = pcall(function() return select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)) end)
 	id = ok and tonumber(id) or nil
 	if id and id >= 0 then return id end
 	return tonumber(MODULE.MOBILE_PLAYER_ID) or -1
 end
-local function mention_my_nick()
+function mention_my_nick()
 	local tag = MODULE.Binder and MODULE.Binder.tag
 	local n = (tag and type(tag.my_nick) == 'function') and tostring(tag.my_nick() or '') or ''
 	n = n:gsub('%[.+%]', ''):gsub('^%s+', ''):gsub('%s+$', '')
@@ -8770,6 +10404,7 @@ function sampev.onServerMessage(color, text)
 			notify('auto_features', '[' .. CHAT_PREFIX .. '] {ff0000}У вас нет доступа/ключа для этого объекта!', message_color)
 		end
 	end
+	if MODULE.Edgo and type(MODULE.Edgo.suppress_message) == 'function' and MODULE.Edgo.suppress_message(text) then return false end
 	if MODULE.Edgo and MODULE.Edgo.try_consume_number and MODULE.Edgo.try_consume_number(text) then return false end
 	if MODULE.Edgo and MODULE.Edgo._num_suppress_until and os.clock() < MODULE.Edgo._num_suppress_until then
 		local c = (text or ""):gsub('%{......%}', '')
@@ -8870,7 +10505,7 @@ function sampev.onServerMessage(color, text)
 					MODULE.AutoInvite.last_invite = os.time()
 					local invite_rank = settings.general.auto_invite_rank or 1
 					sampSendChat('/invite ' .. pID .. ' ' .. invite_rank)
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '| Ассистент] {ffffff}Авто-инвайт: отправлен /invite ' .. pID .. ' на ' .. invite_rank .. ' ранг.', message_color)
+					notify('auto_features', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Авто-инвайт: отправлен /invite ' .. pID .. ' на ' .. invite_rank .. ' ранг.', message_color)
 				end
 			end
 		end
@@ -8885,8 +10520,6 @@ function sampev.onServerMessage(color, text)
 		if officer and officer ~= my then
 			MODULE.Edgo.last_unsu = { officer = officer, target = target,
 				tid = tid and tonumber(tid) or nil, time = os.time() }
-				show_notify('warning', 'Снятие розыска',
-				officer..' -> '..(target or '?')..(tid and ('['..tid..']') or ''), 4000)
 				play_sound()
 				notify('wanted', '[' .. CHAT_PREFIX .. '] {FF6347}Внимание: розыск снят! {ffffff}'..officer
 				..' снял розыск '..(target or '?')..(tid and ('['..tid..']') or '')
@@ -8901,7 +10534,9 @@ function sampev.onServerMessage(color, text)
 				MODULE.Arrest.last_nick = nick
 				lua_thread.create(function()
 					wait(200)
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. '. Мною был арестован и доставлен в КПЗ гражданин ' .. nick .. ' на срок: ' .. jail_time .. ' мин.')
+					if not send_misc_report('arrest', { arrest_nick = nick, arrest_time = jail_time }) then
+						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. '. Мною был арестован и доставлен в КПЗ гражданин ' .. nick .. ' на срок: ' .. jail_time .. ' мин.')
+					end
 					MODULE.Arrest.last_nick = "Неизвестный"
 				end)
 			end
@@ -8910,7 +10545,7 @@ function sampev.onServerMessage(color, text)
 
 	if settings.general.auto_mask and text:find('Время действия маски истекло, вам пришлось ее выбросить') then
 		sampSendChat('/mask')
-		notify('auto_mask', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-маска: действие предыдущей маски истекло, надеваю новую.', message_color)
+		notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-маска: действие предыдущей маски истекло, надеваю новую.', message_color)
 	end
 	if MODULE.Afind and MODULE.Afind.active
 	   and text:find('в каком-то здании', 1, true) then
@@ -8918,7 +10553,7 @@ function sampev.onServerMessage(color, text)
 		if not MODULE.Afind.in_building then
 			MODULE.Afind.in_building = true
 			MODULE.Afind.building_since = os.time()
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. message_color_hex .. MODULE.Afind.target_nick .. '[' .. tostring(MODULE.Afind.target_id or -1) .. '] {ffffff}сейчас находится в здании.', message_color)
+			net_toast('Игрок ' .. message_color_hex .. MODULE.Afind.target_nick .. '[' .. tostring(MODULE.Afind.target_id or -1) .. '] {ffffff}сейчас в здании.', { tone = 'info', title = 'Авто-поиск', icon = 'BUILDING' })
 		end
 		return false
 	end
@@ -8964,7 +10599,6 @@ function sampev.onServerMessage(color, text)
 			local tid = MODULE.Awanted.last_target
 			MODULE.Awanted.last_target = -1
 			notify('auto_wanted', '[' .. CHAT_PREFIX .. '] {ffffff}AutoWANTED: Обнаружен преступник рядом! ID: ' .. message_color_hex .. tid, message_color)
-			show_notify('warning', 'AutoWANTED', 'Преступник рядом! Дело: ' .. tid, 3000)
 			return false
 		end
 	end
@@ -8998,11 +10632,12 @@ function sampev.onServerMessage(color, text)
 			if not MODULE.PingNotify[key] then
 				MODULE.PingNotify[key] = os.time()
 				local notif = settings.notifications or {}
+				local tag = (hit == 'all') and ' {FFD700}[@all]{ffffff}' or ''
 				if notif.chat_mention ~= false then
-					local tag = (hit == 'all') and ' {FFD700}[@all]{ffffff}' or ''
 					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вас упомянул ' .. who .. tag .. ': ' .. msg:sub(1, 90), message_color)
-					play_sound()
 				end
+				if settings.general.ping ~= false then play_sound() end
+				net_toast(who .. ((hit == 'all') and ' [@all]' or '') .. ': ' .. msg:sub(1, 90), { title = 'Упоминание в чате', icon = 'AT', ttl = 6, chat = false })
 			end
 		end
 		for k, v in pairs(MODULE.PingNotify) do
@@ -9046,11 +10681,11 @@ function sampev.onServerMessage(color, text)
 				if not Name then return end
 				local MyName = sampGetPlayerNickname(select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)))
 				if Name == MyName then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Увольняю игрока ' .. sampGetPlayerNickname(MODULE.LeadTools.auto_uninvite.player_id) .. '!', message_color)
+					notify('auto_features', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Увольняю игрока ' .. sampGetPlayerNickname(MODULE.LeadTools.auto_uninvite.player_id) .. '.', message_color)
 					MODULE.LeadTools.checker = false
 					find_and_use_command("/uninvite {id} {arg}", (MODULE.LeadTools.auto_uninvite.player_id .. ' ПСЖ'))
 				else
-					sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Другой заместитель/лидер уже увольняет игрока ' .. sampGetPlayerNickname(MODULE.LeadTools.auto_uninvite.player_id) .. '!', message_color)
+					notify('auto_features', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Другой заместитель/лидер уже увольняет игрока ' .. sampGetPlayerNickname(MODULE.LeadTools.auto_uninvite.player_id) .. '.', message_color)
 					MODULE.LeadTools.checker = false
 				end
 			end
@@ -9065,8 +10700,18 @@ function sampev.onServerMessage(color, text)
 		if text:find('^На обработку объявлений пришло ') or text:find('^{C17C2D}На обработку объявлений пришло сообщение от руководства страховой компании%: (.+)')
 		or text:find('^VIP объявление:') or text:find('^Стандартное объявление:') then --Rodina RP
 			local nick = text:match('от: ([^{%(]+)') or text:match('компании: (.+)') or text:match('%, от%: (.+)%[') or ''
-			if settings.notifications.smi_ads ~= false then play_sound() end
+			if settings.notifications.smi_ads ~= false and settings.smi.notify_new_ads ~= false then play_sound() end
 			notify('smi_ads', '[' .. CHAT_PREFIX .. '] {ffffff}Поступило новое обьявление от игрока ' .. message_color_hex .. nick, message_color)
+            if settings.smi.auto_catch_ads and not MODULE.SmiEdit.is_active_ad and not MODULE.SmiEdit.Window[0] then
+                local now = os.time()
+                if now - (MODULE.SmiEdit.last_catch_time or 0) >= 2 then
+                    MODULE.SmiEdit.last_catch_time = now
+                    lua_thread.create(function()
+                        wait(tonumber(settings.smi.auto_catch_delay) or 300)
+                        if settings.smi.auto_catch_ads and not MODULE.SmiEdit.is_active_ad and not MODULE.SmiEdit.Window[0] then sampSendChat('/newsredak') end
+                    end)
+                end
+            end
 			return false
 		end
 		if (text:find('^%[Ошибка%] %{ffffff%}Это объявление уже редактирует (.+).')) then
@@ -9104,7 +10749,7 @@ function sampev.onServerMessage(color, text)
 			return false 
 		end
 		if ((MODULE.Patrool.active) and (text:find('^На этом автомобиле уже установлена маркировка.'))) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Меняю макрировку в транспорте...', message_color)
+			notify('patrool', '[' .. CHAT_PREFIX .. '] {ffffff}Меняю маркировку в транспорте...', message_color)
 			sampSendChat('/delvdesc')
 			lua_thread.create(function()
 				wait(5000)
@@ -9170,20 +10815,26 @@ function sampev.onServerMessage(color, text)
 			else
 				notify('hospital_calls', '[' .. CHAT_PREFIX .. '] {ffffff}Из города ' .. message_color_hex .. MODULE.GoDeath.city .. ' (' .. MODULE.GoDeath.locate .. ') {ffffff}поступил вызов о пострадавшем ' .. message_color_hex .. sampGetPlayerNickname(MODULE.GoDeath.player_id), message_color)
 			end
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вылечив его вы получите ' .. price_godeath .. '! Чтобы принять вызов, используйте команду ' .. message_color_hex .. cmd .. ' ' .. MODULE.GoDeath.player_id, message_color)
+			notify('hospital_calls', '[' .. CHAT_PREFIX .. '] {ffffff}Оплата за вызов: ' .. price_godeath .. '. Принять: ' .. message_color_hex .. cmd .. ' ' .. MODULE.GoDeath.player_id, message_color)
 			return false
 		end
 		if text:find("^Пациент (.+) вызывает врачей .+холл.+этаж") then
 			notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Пациент ' .. text:match("Пациент (.+) вызывает") .. ' вызывает врача в холл больницы!', message_color)
 			return false
 		end
-		if settings.mh.heal_in_chat.enable and not MODULE.HealChat.bool then	
-			if text:find('^(.+)%[(%d+)%] говорит:{......} (.+)') then
-				local nick, id, message = text:match('^(.+)%[(%d+)%] говорит:{......} (.+)')
+		if settings.mh.heal_in_chat.enable and not MODULE.HealChat.bool then
+			local my_id = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
+			local nick, id, message = text:match('^(.+)%[(%d+)%] говорит:%s*{[^}]*}%s*(.+)')
+			if not nick then
+				nick, id, message = text:match('^(.+)%[(%d+)%] говорит:%s*(.+)')
+			end
+			if nick and id and tonumber(id) ~= my_id then
 				heal_handler(nick, id, message)
-			elseif text:find('^(.+)%[(%d+)%] кричит: (.+)') then
-				local nick, id, message = text:match('^(.+)%[(%d+)%] кричит: (.+)')
-				heal_handler(nick, id, message)
+			else
+				nick, id, message = text:match('^(.+)%[(%d+)%] кричит:%s*(.+)')
+				if nick and id and tonumber(id) ~= my_id then
+					heal_handler(nick, id, message)
+				end
 			end
 		end
 	end	
@@ -9193,7 +10844,7 @@ function sampev.onServerMessage(color, text)
 			local money = text:match('Ваша зарплата%: (.+)')
 			notify('driving_school', '[' .. CHAT_PREFIX .. '] {ffffff}За ремонт дорожного знака вы заработали ' .. money, message_color)
 			if AS_REMONT_DEBUG then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Запомнил все ваши действия ремонта знака, и готов их повторять!', message_color)
+				notify('driving_school', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Запомнил действия ремонта знака - готов их повторять.', message_color)
 				AS_REMONT_DEBUG = false
 				settings.lc.auto_repair_znak.enable = true
 				save_settings()
@@ -9202,9 +10853,9 @@ function sampev.onServerMessage(color, text)
 		end
 		if text:find('^Вы установили дорожный знак: (.+) Ваша зарплата%: (.+)') then
 			local money = text:match('Ваша зарплата%: (.+)')
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}За установку дорожного знака вы заработали ' .. money, message_color)
+			notify('driving_school', '[' .. CHAT_PREFIX .. '] {ffffff}За установку дорожного знака вы заработали ' .. money, message_color)
 			if AS_INSTALL_DEBUG then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Запомнил все ваши действия установки знака, и готов их повторять!', message_color)
+				notify('driving_school', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Запомнил действия установки знака - готов их повторять.', message_color)
 				AS_INSTALL_DEBUG = false
 				settings.lc.auto_install_znak.enable = true
 				save_settings()
@@ -9212,17 +10863,17 @@ function sampev.onServerMessage(color, text)
 			return false
 		end
 		if text:find('^Вы взяли инструменты для ремонта дорожного знака.') then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы взяли инструменты для ремонта дорожного знака.', message_color)
+			notify('driving_school', '[' .. CHAT_PREFIX .. '] {ffffff}Вы взяли инструменты для ремонта дорожного знака.', message_color)
 			return false
 		end
 		if text:find('^%[Ошибка%](.+)У игрока уже есть такая лицензия сроком более чем (.+)') then
 			local days = text:match('сроком более чем (.+)')
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У игрока уже есть такая лицензия сроком более чем ' .. days, message_color)
+			notify('auto_lic', '[' .. CHAT_PREFIX .. '] {ffffff}У игрока уже есть такая лицензия сроком более чем ' .. days, message_color)
 			sampSendChat('У вас уже есть такая лицензия сроком более чем ' .. days)
 			return false
 		end
 		if (text:find('^%[Ошибка%](.+)Вы не можете продавать лицензии на такой срок')) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ваш ранг ниже, чем требуется для выдачи данной лицензии!', message_color)
+			notify('auto_lic', '[' .. CHAT_PREFIX .. '] {ffffff}Ваш ранг ниже требуемого для выдачи этой лицензии.', message_color)
 			sampSendChat('Извините, я не могу выдать данную лицензию из-за низкой должности.')
 			return false
 		end
@@ -9231,63 +10882,73 @@ function sampev.onServerMessage(color, text)
 	if isMode('fd') then
 		if (text:find("Происшествие(.+)В штате произошел пожар! Ранг опасности (%d) звезды")) then
 			MODULE.Fires.lvl = text:match('Ранг опасности (%d) звезды')
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}В штате новый пожар ' .. MODULE.Fires.lvl .. ' степени опасности!', message_color)
-			if (tonumber(MODULE.Fires.lvl) >= 2) then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Действует повышенная выплата за устранение пожара из-за высокого уровня опасности.', message_color)
-			end
+			local hi_pay = (tonumber(MODULE.Fires.lvl) or 0) >= 2
+			notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}В штате новый пожар ' .. MODULE.Fires.lvl .. ' степени опасности!' .. (hi_pay and ' Действует повышенная выплата.' or ''), message_color)
 			sampSendChat('/fires')
 			return false
 		end
 		if (text:find("%[Информация%] {ffffff}Вы прибыли на место пожара")) then
 			MODULE.Fires.isZone = true
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы прибыли на место пожара.', message_color)
-			if (settings.fd.doklads.here) then 
-				sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', прибыл' .. MODULE.Binder.tag.sex() .. ' на место пожара ' .. MODULE.Fires.lvl .. ' степени опасности!')
+			notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Вы прибыли на место пожара.', message_color)
+			if fd_doklad_on('here') then 
+				if not report_send('fires', 'here') then
+					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', прибыл' .. MODULE.Binder.tag.sex() .. ' на место пожара ' .. MODULE.Fires.lvl .. ' степени опасности!')
+				end
 			end
 			return false
 		end
 		if (text:find("%[Информация%] {ffffff}Пожарная машина будет зареспавнена через (%d+) минут")) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пожарная машина будет зареспавнена через ' .. text:match("через (%d+) минут") .. ' минут!', message_color)
+			notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Пожарная машина будет зареспавнена через ' .. text:match("через (%d+) минут") .. ' мин.', message_color)
 			return false
 		end
 		if (MODULE.Fires.isZone) then
 			if text:find("%[Информация%] {......}Происшествие №(%d+)%: Все очаги возгорания ликвидированы") then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Все очаги возгорания ликвидированы!', message_color)
-				if settings.fd.doklads.fire then
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', все очаги возгорания пожара ' .. MODULE.Fires.lvl .. ' степени опасности ликвидированы!')
+				notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Все очаги возгорания ликвидированы.', message_color)
+				if fd_doklad_on('fire') then
+					if not report_send('fires', 'fire') then
+						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', все очаги возгорания пожара ' .. MODULE.Fires.lvl .. ' степени опасности ликвидированы!')
+					end
 				end
 				return false
 			end
 			if text:find("%[Информация%] {ffffff}Отнесите пострадавшего в палатку.") then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отнесите пострадавшего в палатку.', message_color)
-				if settings.fd.doklads.stretcher then 
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', погрузил' .. MODULE.Binder.tag.sex() .. ' пострадавшего на носилки, отношу в палатку.')
+				notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Отнесите пострадавшего в палатку.', message_color)
+				if fd_doklad_on('stretcher') then 
+					if not report_send('fires', 'stretcher') then
+						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', погрузил' .. MODULE.Binder.tag.sex() .. ' пострадавшего на носилки, отношу в палатку.')
+					end
 				end
 				return false
 			end
 			if text:find("%[Информация%] {ffffff}Отлично! Вы спасли пострадавшего!") then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы спасли пострадавшего!', message_color)
-				if settings.fd.doklads.npc_save then 
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', пострадавшему успешно оказана помощь!')
+				notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Вы спасли пострадавшего.', message_color)
+				if fd_doklad_on('npc_save') then 
+					if not report_send('fires', 'npc_save') then
+						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', пострадавшему успешно оказана помощь!')
+					end
 				end
 				return false
 			end
 			if text:find("%[Информация%] {ffffff}Вы заработали на происшествие {90EE90}$(.+){FFFFFF}, забрать вознаграждение можно на базе организации") then
 				MODULE.Fires.isZone = false
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пожар устранён, за его ликвидацию вы заработали: ' .. message_color_hex .. '$' .. (text:match('{90EE90}$(.+){FFFFFF}') or 'nil'), message_color)
-				if settings.fd.doklads.file_end then
+				notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Пожар устранён. Заработок: ' .. message_color_hex .. '$' .. (text:match('{90EE90}$(.+){FFFFFF}') or '0'), message_color)
+				if fd_doklad_on('file_end') then
 					lua_thread.create(function()
 						wait(500)
-						sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', пожар ' .. MODULE.Fires.lvl .. ' степени опасности полностю устранён!')
+						if not report_send('fires', 'file_end') then
+							sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', пожар ' .. MODULE.Fires.lvl .. ' степени опасности полностю устранён!')
+						end
 					end)
 				end
 				return false
 			end
 		end
 		if (text:find("%[Информация%] {ffffff}Палатка возвращена Вам в инвентарь.")) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Палатка возвращена вам в инвентарь.', message_color)
-			if (settings.fd.doklads.tent) then 
-				sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', убрал' .. MODULE.Binder.tag.sex() .. ' палатку с места проишествия.')
+			notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Палатка возвращена вам в инвентарь.', message_color)
+			if fd_doklad_on('tent') then 
+				if not report_send('fires', 'tent') then
+					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. ', убрал' .. MODULE.Binder.tag.sex() .. ' палатку с места проишествия.')
+				end
 			end
 			return false
 		end
@@ -9296,14 +10957,14 @@ function sampev.onServerMessage(color, text)
 	if isMode('ins') then
 		if (text:find('^(.+) подал заявление на страхование имущества.') and color == -1048826369) then
 			local nick = text:match('^(.+) подал')
-			if settings.notifications.insurance ~= false then
+			if settings.notifications.insurance ~= false and settings.ins.notify_new_ticket ~= false then
 				play_sound()
 			end
 			notify('insurance', '[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. nick .. ' подал заявление на страхование имущества!', message_color)
 			return false
 		end
 		if (text:find('^Вы заполнили вторую часть документов.')) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Прохождение мини игры успешно завершено!', message_color)
+			notify('insurance', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Прохождение мини-игры успешно завершено.', message_color)
 			return false
 		end
 	end
@@ -9314,6 +10975,9 @@ function sampev.onServerMessage(color, text)
 			MODULE.Zeks.checker = false
 			MODULE.Zeks.updzeks.stop = false
 			MODULE.Zeks.updzeks.check = false
+			MODULE.Zeks.scan_deadline = nil
+			notify_remove('zeks_scan')
+			net_toast('Сейчас на сервере нет заключенных игроков.', { tone = 'info', title = 'Заключенные', icon = 'USER_CHECK' })
 		end
 	end
 
@@ -9332,8 +10996,7 @@ function sampev.onServerMessage(color, text)
 		return false
 	end
 	if (text:find("^%[Подсказка%] {......}Номера телефонов государственных служб:")) then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Номера телефонов государственных служб:', message_color)
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}111 Баланс | 60 Время | 911 МЮ | 912 МЗ | 913 Такси | 914 Мехи | 8828 Банк | 997 Дома', message_color)
+		net_toast('111 Баланс | 60 Время | 911 МЮ | 912 МЗ | 913 Такси | 914 Мехи | 8828 Банк | 997 Дома', { tone = 'info', title = 'Телефоны служб', icon = 'PHONE', ttl = 10 })
 		return false
 	end
 	local visual = text
@@ -9348,7 +11011,20 @@ function sampev.onServerMessage(color, text)
 		return { color, visual }
 	end
 end
+function track_z_send(text)
+    if not settings.mj or not settings.mj.auto_z_info then return end
+    local raw = tostring(text or '')
+    local id = raw:match('/z%s+(%d+)') or raw:match('^z%s+(%d+)')
+    if not id then return end
+    local target = tonumber(id)
+    if not target then return end
+    MODULE.AutoZ = MODULE.AutoZ or {}
+    MODULE.AutoZ.target_id = target
+    MODULE.AutoZ.expires_at = os.time() + (tonumber(settings.mj.z_info_duration) or 60)
+end
+
 function sampev.onSendChat(text)
+    track_z_send(text)
 	if not terms_gate then return end
 	if MODULE.DEBUG then
 		sampAddChatMessage('[SendChat] {ffffff}Text ' .. text, message_color)
@@ -9372,6 +11048,7 @@ function sampev.onSendChat(text)
 	return {text}
 end
 function sampev.onSendCommand(text)
+    track_z_send(text)
 	if not terms_gate then return end
 	if MODULE.DEBUG then
 		sampAddChatMessage('[SendCommand] {ffffff}CMD ' .. text, message_color)
@@ -9493,7 +11170,12 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		return MODULE.Edgo.handle_dialog(dialogid, style, title, text)
 	end
 	if settings.general.armory_enable then
-		local ttl = (title or ""):upper()
+		local function safe_ru_upper(s)
+			s = tostring(s or "")
+			if type(string.rupper) == 'function' then return string.rupper(s) end
+			return s:upper()
+		end
+		local ttl = safe_ru_upper(title)
 		local txt = (text or "")
 		if ttl:find("СКЛАД ОРГАНИЗАЦИИ", 1, true)
 		   or txt:find("взять со склада", 1, true)
@@ -9522,7 +11204,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 				or clean:match("Дата и время:%s*(%d%d%.%d%d%.%d%d%d%d)")
 			if time_val and time_val ~= "" then
 				sampSendDialogResponse(dialogid, 1, 0, time_val)
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-расследование: время убийства заполнено.', message_color)
+				notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-расследование: время убийства заполнено.', message_color)
 				return false
 			end
 		elseif is_weapon_dialog then
@@ -9531,7 +11213,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 			if weapon_val then weapon_val = weapon_val:match("^%s*(.-)%s*$") end
 			if weapon_val and weapon_val ~= "" and weapon_val:rlower() ~= "неизвестно" then
 				sampSendDialogResponse(dialogid, 1, 0, weapon_val)
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Авто-расследование: орудие убийства заполнено.', message_color)
+				notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-расследование: орудие убийства заполнено.', message_color)
 				return false
 			end
 		end
@@ -9547,12 +11229,12 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		if nick_en ~= '' then
 			modules.player.data.nick = nick_en
 			modules.player.data.name_surname = (nick_ru ~= '' and nick_ru) or translate(nick_en)
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ваше имя обнаружено: ' .. nick_en, message_color)
+			net_toast('Имя обнаружено: ' .. message_color_hex .. nick_en, { tone = 'ok', title = 'Персонаж', icon = 'USER' })
 		end
 		local sex = trim(raw:match('Пол:%s*%[([^%]]+)%]') or raw:match('Пол:%s*([^%c]+)') or '')
 		if sex ~= '' then
 			modules.player.data.sex = sex
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ваш пол обнаружен: ' .. sex, message_color)
+			net_toast('Пол обнаружен: ' .. message_color_hex .. sex, { tone = 'ok', title = 'Персонаж', icon = 'VENUS_MARS' })
 		end
 		local org = trim(raw:match('Организация:%s*%[([^%]]+)%]') or raw:match('Организация:%s*([^%c]+)') or '')
 		if org ~= '' then
@@ -9626,7 +11308,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 			local data = fraction_data[org]
 			local old_fraction_mode = get_fraction_mode()
 			if data then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ваша организация обнаружена: ' .. org, message_color)
+				notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Ваша организация обнаружена: ' .. org, message_color)
 				modules.player.data.fraction_tag = data[1]
 				set_fraction_mode(data[2])
 				notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Присвоен тег: ' .. data[1], message_color)
@@ -9634,15 +11316,15 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 				if rank_name and rank_name ~= '' and rank_num then
 					modules.player.data.fraction_rank = rank_name
 					modules.player.data.fraction_rank_number = tonumber(rank_num)
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Должность: ' .. rank_name .. ' (' .. rank_num .. ')', message_color)
+					notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Должность: ' .. rank_name .. ' (' .. rank_num .. ')', message_color)
 				else
 					local rank_only = trim(raw:match('Должность:%s*([^%c]+)') or '')
 					if rank_only ~= '' then
 						modules.player.data.fraction_rank = rank_only
 						modules.player.data.fraction_rank_number = 1
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Должность: ' .. rank_only .. ' (ранг не указан, присвоен 1)', message_color)
+						notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Должность: ' .. rank_only .. ' (ранг не указан, присвоен 1)', message_color)
 					else
-						sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось распознать должность!', message_color)
+						net_toast('Не удалось распознать должность.', { tone = 'warn', title = 'Фракция', icon = 'TRIANGLE_EXCLAMATION' })
 					end
 				end
 				if modules.player.data.fraction_tag == "РКШД" or modules.player.data.fraction_tag == "LSSD" then
@@ -9653,8 +11335,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 				modules.player.data.fraction_tag = "ЖДЛС"
 				modules.player.data.fraction_rank = "Безработный"
 				modules.player.data.fraction_rank_number = 1
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Организация "' .. org .. '" не найдена в базе!', message_color)
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Присвоен режим без организации.', message_color)
+				notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Организация "' .. org .. '" не найдена в базе - присвоен режим без организации.', message_color)
 			end
 			if old_fraction_mode ~= 'none' and old_fraction_mode ~= get_fraction_mode() then
 				notify('fraction', '[' .. CHAT_PREFIX .. '] {ffffff}Обнаружена смена фракции, чищу старые команды...', message_color)
@@ -9783,7 +11464,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		if #MODULE.OrgLists.all[org_kind] > 0 then
 			MODULE.OrgLists.Window[0] = true
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Список пуст.', message_color)
+			notify('orglists', '[' .. CHAT_PREFIX .. '] {ffffff}Список пуст.', message_color)
 		end
 		return false
 	end
@@ -9859,14 +11540,15 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 			MODULE.Members.all = MODULE.Members.new
 			MODULE.Members.info.check = false
 			if not modules.members.data.auto_update then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы можете включить авто-обновление списка /members /helper - Функции ' .. modules.player.data.fraction_tag .. '!', message_color)
+				notify('members', '[' .. CHAT_PREFIX .. '] {ffffff}Авто-обновление списка включается в /helper - Функции ' .. modules.player.data.fraction_tag, message_color)
 			end
-			if MODULE.Members.upd and MODULE.Members.upd.check then
+			if MODULE.Members.upd and MODULE.Members.upd.check and MODULE.Members.open_requested then
+            MODULE.Members.open_requested = false
 				MODULE.Members.Window[0] = true
 			end
 		else
 			sampSendDialogResponse(dialogid, 0, 0, 0)
-			sampAddChatMessage('[' .. CHAT_PREFIX .. ']{ffffff} Список сотрудников пуст!', message_color)
+			notify('members', '[' .. CHAT_PREFIX .. '] {ffffff}Список сотрудников пуст.', message_color)
 			MODULE.Members.info.check = false
         end
         return false
@@ -9949,7 +11631,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 					end
 				end 
 				if #MODULE.LeadTools.cleaner.players_to_kick > 0 then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff} Найдено ' .. #MODULE.LeadTools.cleaner.players_to_kick .. ' игроков которые ' .. MODULE.LeadTools.cleaner.day_afk .. " дней не в сети!", message_color)
+					notify('lead', '[' .. CHAT_PREFIX .. '] {ffffff}Найдено ' .. #MODULE.LeadTools.cleaner.players_to_kick .. ' игроков, не в сети ' .. MODULE.LeadTools.cleaner.day_afk .. ' дн.', message_color)
 					lua_thread.create(function()
 						for index, value in ipairs(MODULE.LeadTools.cleaner.players_to_kick) do
 							MODULE.LeadTools.cleaner.reason_day = value.day
@@ -9960,13 +11642,14 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 						MODULE.LeadTools.cleaner.uninvite = false
 					end)
 				else
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff} Нету игроков которые ' .. MODULE.LeadTools.cleaner.day_afk .. " дней не в сети!",  message_color)
+					notify('lead', '[' .. CHAT_PREFIX .. '] {ffffff}Нет игроков, не в сети ' .. MODULE.LeadTools.cleaner.day_afk .. ' дн.', message_color)
 				end
 				sampSendDialogResponse(dialogid, 2, 0, 0)
 				return false
 			end
 			if MODULE.LeadTools.cleaner.uninvite and text:find("Укажите причину(.+)увольнения(.+)игрока из фракции") then
-				sampSendDialogResponse(dialogid, 1,  0, 'Пропал из штата (' .. MODULE.LeadTools.cleaner.reason_day .. ' дней не в игре)')
+				local reason_tpl = tostring((settings.lead and settings.lead.fcleaner_reason) or 'Пропал из штата ({number} дней не в игре)')
+				sampSendDialogResponse(dialogid, 1, 0, (reason_tpl:gsub('{number}', tostring(MODULE.LeadTools.cleaner.reason_day or 0))))
 				return false
 			end
 		end
@@ -9997,7 +11680,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 
 	if isMode('gov') then
 		if settings.gov.anti_trivoga and (text:find('Вы действительно хотите вызвать сотрудников полиции?') or text:find('Вы действительно хотите {FFA11C}вызвать{FFFFFF} полицию?')) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Тревожная кнопка отключена. Для включения используйте /helper - Функции Право', message_color)
+			net_toast('Тревожная кнопка отключена. Включается в /helper - Функции Право', { tone = 'warn', title = 'Тревожная кнопка', icon = 'BELL_SLASH' })
 			sampSendDialogResponse(dialogid, 2, 0, 0)
 			return false
 		end
@@ -10012,10 +11695,12 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 				end
 			end
 			MODULE.Zeks.checker = false
+			MODULE.Zeks.scan_deadline = nil
+			notify_remove('zeks_scan')
 			if #MODULE.Zeks.new == 0 then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сейчас на сервере нету заключенных игроков!', message_color)
+				notify('zeks', '[' .. CHAT_PREFIX .. '] {ffffff}Сейчас на сервере нет заключенных игроков.', message_color)
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сканирование /' .. get_custom_cmd('zeks') .. ' окончено! Найдено заключенных игроков: ' .. message_color_hex .. #MODULE.Zeks.new, message_color)
+				notify('zeks', '[' .. CHAT_PREFIX .. '] {ffffff}Сканирование /' .. get_custom_cmd('zeks') .. ' окончено. Найдено: ' .. message_color_hex .. #MODULE.Zeks.new, message_color)
 				MODULE.Zeks.all = MODULE.Zeks.new
 				MODULE.Zeks.updzeks.stop = false
 				MODULE.Zeks.updzeks.time = 0
@@ -10088,7 +11773,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 	
 	if (isMode('hospital')) then
 		if text:find("Проверьте и подтвердите данные перед выдачей мед карты") or text:find('Вы собираетесь предложить купить медкарту') then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ожидайте пока игрок подтвердит получение мед. карты', message_color)
+			notify('hospital', '[' .. CHAT_PREFIX .. '] {ffffff}Ожидайте, пока игрок подтвердит получение мед. карты.', message_color)
 			sampSendDialogResponse(dialogid, 1, 0, 0)
 			return false
 		end
@@ -10119,6 +11804,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		if title:find('Редактирование') and text:find('Объявление от') and text:find('Сообщение') then
 			MODULE.SmiEdit.is_active_ad = true
 			MODULE.SmiEdit.ad_dialog_id = dialogid
+            MODULE.SmiEdit.ai_result = nil
 			for line in text:gmatch("[^\n]+") do
 				if line:find('^{FFFFFF}Объявление от {FFD700}маркетолога (.+) %(бизнес') then
 					MODULE.SmiEdit.ad_from = line:match('{FFFFFF}Объявление от {FFD700}маркетолога (.+) %(бизнес')
@@ -10133,8 +11819,44 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 					MODULE.SmiEdit.ad_message = line:match('Сообщение%:.+{33AA33}(.+){FFFFFF}')
 				end
 			end
-			MODULE.SmiEdit.Window[0] = true
-			return false
+            if settings.smi.steal_other_ads and MODULE.SmiEdit.ad_from ~= '' and MODULE.SmiEdit.ad_from ~= (modules.player.data.nick or '') and modules.ads_history and modules.ads_history.data then
+                local exists = false
+                for _, ad in ipairs(modules.ads_history.data) do if ad and ad.text == MODULE.SmiEdit.ad_message then exists = true break end end
+                if not exists then
+                    table.insert(modules.ads_history.data, 1, { text = MODULE.SmiEdit.ad_message, my_text = MODULE.SmiEdit.ad_message, from = MODULE.SmiEdit.ad_from, stolen = true })
+                    save_module('ads_history')
+                end
+            end
+            local hist = smi_history_find(MODULE.SmiEdit.ad_message, MODULE.SmiEdit.ad_from)
+            if hist and hist.my_text and hist.my_text ~= '' then
+                if settings.smi.send_from_history then
+                    MODULE.SmiEdit.Window[0] = false
+                    lua_thread.create(function()
+                        wait(math.floor((tonumber(settings.smi.send_from_history_delay) or 0.5) * 1000))
+                        if MODULE.SmiEdit.is_active_ad and MODULE.SmiEdit.ad_dialog_id == dialogid then try_send_ad(hist.my_text) end
+                    end)
+                    return false
+                else
+                    imgui.StrCopy(MODULE.SmiEdit.input_edit_text, u8(hist.my_text))
+                end
+            end
+            if settings.smi.ai_generate and settings.smi.ai_generate.enable and settings.smi.ai_generate.auto then
+                MODULE.SmiEdit.Window[0] = false
+                local ad_source = MODULE.SmiEdit.ad_message
+                local ad_dialog = dialogid
+                MODULE.SmiEdit.ai_result = nil
+                smi_ai_generate(ad_source, function(text, err) MODULE.SmiEdit.ai_result = {text = text, err = err, dialog = ad_dialog} end)
+                lua_thread.create(function()
+                    local deadline = os.time() + 8
+                    while not MODULE.SmiEdit.ai_result and os.time() < deadline do wait(100) end
+                    local res = MODULE.SmiEdit.ai_result
+                    MODULE.SmiEdit.ai_result = nil
+                    if res and res.text and MODULE.SmiEdit.is_active_ad and MODULE.SmiEdit.ad_dialog_id == ad_dialog then try_send_ad(u8:decode(res.text)) end
+                end)
+                return false
+            end
+            MODULE.SmiEdit.Window[0] = true
+            return false
 		end
 		if (title:find('Редактирование') and text:find('обычных') and text:find('автоматических')) then
 			sampSendDialogResponse(dialogid, 1, 0, 0)
@@ -10143,9 +11865,13 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		if title:find('Редакция') or title:find('Выберите об.явление%:') then
 			if text:find('На данный момент сообщений нет') then
 				sampSendDialogResponse(dialogid, 1, 0, 0)
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}На данный момент нету обьявлений для редактирования!', message_color)
+				notify('smi_ads', '[' .. CHAT_PREFIX .. '] {ffffff}Сейчас нет объявлений для редактирования.', message_color)
 				return false
 			end
+            if settings.smi.auto_select_first_ad then
+                sampSendDialogResponse(dialogid, 1, 0, '')
+                return false
+            end
 		end 
 		if title:find('Операции с об.явлением') and button1:find('Изменить') then --Rodina RP
 			sampSendDialogResponse(dialogid, 1, 0, 0)	
@@ -10180,10 +11906,10 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 				end
 			end
 			if not nearest then
-				sampAddChatMessage("[" .. CHAT_PREFIX .. " | Ассистент] {ffffff}В данном городе все дорожные знаки в норме!", message_color)
+				notify('driving_school', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}В этом городе все дорожные знаки в норме.', message_color)
 				sampSendDialogResponse(dialogid, 0, 0, "")
 			else
-				sampAddChatMessage("[" .. CHAT_PREFIX .. " | Ассистент] {ffffff}Ближайший к вам знак " .. message_color_hex .. "№" .. nearest.number .. " {ffffff}(дистанция " .. message_color_hex .. nearest.distance .. "м{ffffff}, статус " .. message_color_hex .. nearest.status .. "{ffffff})", message_color)
+				notify('driving_school', '[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Ближайший знак ' .. message_color_hex .. '№' .. nearest.number .. ' {ffffff}(дистанция ' .. message_color_hex .. nearest.distance .. 'м{ffffff}, статус ' .. message_color_hex .. nearest.status .. '{ffffff})', message_color)
 				sampSendDialogResponse(dialogid, 1, nearest.number-1, "")
 			end
 			return false
@@ -10194,7 +11920,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 	if isMode('fd') then
 		if title:find('Список происшествий') then
 			if text:find('В данный момент все спокойно') then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}В данный момент пожаров нету, можете отдыхать', message_color)
+				notify('fires', '[' .. CHAT_PREFIX .. '] {ffffff}Пожаров нет - можно отдыхать.', message_color)
 				sampSendDialogResponse(dialogid, 1, 0, 0)
 				return false
 			else
@@ -10205,7 +11931,7 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 
 	if isMode('ins') then
 		if settings.ins.anti_trivoga and (text:find('Вы действительно хотите вызвать сотрудников полиции?') or text:find('Вы действительно хотите {FFA11C}вызвать{FFFFFF} полицию?')) then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Тревожная кнопка отключена. Для включения используйте /helper - Функции СТК', message_color)
+			net_toast('Тревожная кнопка отключена. Включается в /helper - Функции СТК', { tone = 'warn', title = 'Тревожная кнопка', icon = 'BELL_SLASH' })
 			sampSendDialogResponse(dialogid, 2, 0, 0)
 			return false
 		end
@@ -10218,19 +11944,108 @@ function sampev.onShowDialog(dialogid, style, title, button1, button2, text)
 		end
 		if title:find('Заявки на страхование') then
 			if text:find('На данный момент нет заявок на страхование') then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}На данный момент нет заявок на страхование!', message_color)
+				notify('insurance', '[' .. CHAT_PREFIX .. '] {ffffff}Сейчас нет заявок на страхование.', message_color)
 				sampSendDialogResponse(dialogid, 1, 0, 0)
+				return false
+			end
+            if settings.ins.auto_catch_ticket then
+                sampSendDialogResponse(dialogid, 1, 0, '')
+                return false
+            end
+		end
+	end
+
+	if isMode('mafia') and settings.mafia.finkovozka.enable then
+		if title:find('Доход бизнесов', 1, true) then
+			if not MODULE.Finkovoz.Window[0] then MODULE.Finkovoz.scan_requested = true end
+			MODULE.Finkovoz.Window[0] = true
+			sampSendDialogResponse(dialogid, 0, 0, '')
+			return false
+		end
+		if text:find('В грузовике теперь:', 1, true) then
+			local clean = text:gsub('{%x%x%x%x%x%x}', '')
+			local amount = clean:match('В грузовике теперь:%s*[^%d/\r\n]*(%d[%d., ]*)/')
+			if amount then
+				local digits = amount:gsub('%D', '')
+				MODULE.Finkovoz.cargo = tonumber(digits)
+			end
+		end
+		if text:find('Вы успешно разгрузили', 1, true) and text:find('в общак вашей организации', 1, true) then
+			MODULE.Finkovoz.cargo = 0
+		end
+		if title:find('Меню сражений') and MODULE.Finkovoz.scan then
+			MODULE.Finkovoz.scan = false
+			sampSendDialogResponse(dialogid, 0, 0, '')
+			return false
+		end
+		if title:find('Бизнесов под крышей', 1, true) and MODULE.Finkovoz.scan then
+			local clean = text:gsub('{%x%x%x%x%x%x}', '')
+			local header = clean:match('^[^\r\n]+') or ''
+			local profit_column, column = nil, 0
+			for label in (header .. '\t'):gmatch('([^\t]*)\t') do
+				column = column + 1
+				if label:find('Прибыль', 1, true) or label:find('Доход', 1, true) or label:find('Баланс', 1, true) then
+					profit_column = column
+					break
+				end
+			end
+			local index, next_row = -2, nil
+			local found_balances = profit_column ~= nil
+			for line in clean:gmatch('[^\r\n]+') do
+				index = index + 1
+				if index >= 0 and line:find('Следующая страница', 1, true) then
+					next_row = index
+				elseif index >= 0 and line:find('\t', 1, true) then
+					local cells = {}
+					for cell in (line .. '\t'):gmatch('([^\t]*)\t') do cells[#cells + 1] = cell end
+					local label, cash = cells[1], cells[profit_column or 3]
+					if cash and (profit_column or cash:find(':CASH:', 1, true) or cash:find('$', 1, true)) then
+						found_balances = true
+						local name, id = label:match('^%s*(.-)%s*%((%d+)%)%s*$')
+						if not id then id, name = label:match('^%s*%[(%d+)%]%s*(.-)%s*$') end
+						local number = cash:match('^[^%d]*(%d[%d.,%s]*)')
+						local digits = number and number:gsub('%D', '')
+						local profit = tonumber(digits)
+						local business_id = tonumber(id)
+						if business_id and profit then
+							MODULE.Finkovoz.scan.rows[business_id] = {id = business_id, name = name, profit = profit}
+						end
+					end
+				end
+			end
+
+			if found_balances then
+				if next_row then
+					sampSendDialogResponse(dialogid, 1, next_row, '')
+					return false
+				end
+
+				local rows, total = {}, 0
+				for _, row in pairs(MODULE.Finkovoz.scan.rows) do
+					rows[#rows + 1] = row
+					total = total + row.profit
+				end
+				table.sort(rows, function(a, b)
+					if a.profit == b.profit then return a.id < b.id end
+					return a.profit > b.profit
+				end)
+				MODULE.Finkovoz.income = rows
+				MODULE.Finkovoz.summary = u8(('Доступно %d бизнесов на общую сумму $%s'):format(#rows, MODULE.Finkovoz.format_amount(total)))
+				MODULE.Finkovoz.candidates, MODULE.Finkovoz.display = nil, nil
+				sampSendDialogResponse(dialogid, 0, 0, '')
 				return false
 			end
 		end
 	end
-
 end
 function sampev.onCreate3DText(id, color, position, distance, testLOS, attachedPlayerId, attachedVehicleId, text_3d)
 	if not terms_gate then return end
 	if text_3d and ((isMode('gov') and settings.gov.anti_trivoga)) then
 		if text_3d:find('Тревожная кнопка') or text_3d:find('Кнопка для вызова полиции') then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Тревожная кнопка удалена из интерьера, поскольку вы отключили её.', message_color)
+			if not MODULE._trivoga_3d_ts or os.time() - MODULE._trivoga_3d_ts >= 10 then
+				MODULE._trivoga_3d_ts = os.time()
+				net_toast('Тревожная кнопка скрыта из интерьера - вы отключили её.', { tone = 'info', title = 'Тревожная кнопка', icon = 'BELL_SLASH' })
+			end
 			return false
 		end	
 	end
@@ -10247,20 +12062,20 @@ function sampev.onPlayerChatBubble(playerid, color, distance, duration, message)
 			local nick = sampGetPlayerNickname(playerid)
 			if nick == '' then nick = 'Неизвестный' end
 			local id = playerid
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Внимание! ' .. nick .. '[' .. id .. '] использует скрепки и начинает взламывать наручники!', message_color)
+			net_toast(nick .. '[' .. id .. '] взламывает наручники скрепками!', { tone = 'err', title = 'Взлом наручников', icon = 'HANDCUFFS', ttl = 8 })
 			play_sound()
 			local result, handle = sampGetCharHandleBySampPlayerId(id)
+			local near = false
 			if result then
 				local x, y, z = getCharCoordinates(handle)
 				local mx, my, mz = getCharCoordinates(PLAYER_PED)
-				if getDistanceBetweenCoords3d(mx, my, mz, x, y, z) <= 1.5 then
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пытаюсь изъять скрепки у этого игрока...', message_color)
-					find_and_use_command('/bot {id}', id)
-				else
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Подойдите к игроку ' .. nick .. ' и используйте команду /bot ' .. id, message_color)
-				end
+				near = getDistanceBetweenCoords3d(mx, my, mz, x, y, z) <= 1.5
+			end
+			if near then
+				net_toast('Пытаюсь изъять скрепки у этого игрока.', { tone = 'info', title = 'Взлом наручников', icon = 'HAND' })
+				find_and_use_command('/bot {id}', id)
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Подойдите к игроку ' .. nick .. ' и используйте команду /bot ' .. id, message_color)
+				net_toast('Подойдите к ' .. nick .. ' и используйте /bot ' .. id, { tone = 'warn', title = 'Взлом наручников', icon = 'PERSON_WALKING' })
 			end
 		end
 	end
@@ -10269,16 +12084,7 @@ function sampev.onTogglePlayerControllable(controllable)
 	if not terms_gate then return end
 	local cc = MODULE.CruiseControl
 	if (cc.active or cc.pursuit_active) and not controllable then
-		cc.active = false
-		cc.pursuit_active = false
-		cc.pursuit_target_id = -1
-		cc.driving = false
-		cc.wait_point = false
-		cc.stuck_t = 0
-		clearCharTasks(PLAYER_PED)
-		if isCharInAnyCar(PLAYER_PED) then
-			taskWarpCharIntoCarAsDriver(PLAYER_PED, storeCarCharIsInNoSave(PLAYER_PED))
-		end
+		cruise_deactivate('Персонаж заморожен, движение остановлено.')
 	end
 end
 addEventHandler('onSendPacket', function(id, bs, priority, reliability, orderingChannel)
@@ -10366,7 +12172,7 @@ addEventHandler('onReceivePacket', function(id, bs)
 					if ev then MODULE.Armory.on_cef(ev, pl) end
 				end
 
-				if settings.general.auto_clicker then
+				if settings.general.auto_clicker or (isMode('ins') and (settings.ins.auto_find_game or settings.ins.auto_clicker_step3)) then
 					local event_name, event_data = cef_str:match("^window%.executeEvent%('(.-)', [`'](%b[])[`']%);$")
 					if event_name == "event.setActiveView" then
 						MODULE.AutoClicker.active = false
@@ -10380,8 +12186,9 @@ addEventHandler('onReceivePacket', function(id, bs)
 				end
 
 				if (cef_str:find('findGame') and cef_str:find(' документов","Найдите ')) then
-					if ((not isMode('ins')) or (isMode('ins') and settings.ins.hint_in_sort)) then
+					if ((not isMode('ins')) or (isMode('ins') and settings.ins.hint_in_sort)) or (isMode('ins') and settings.ins.auto_find_game) then
 						local find = cef_str:match('%[.+%[(.+)%]%]')
+						if not find then return end
 						local nums = {}
 						for n in find:gmatch("%d+") do table.insert(nums, tonumber(n)) end
 						table.sort(nums)
@@ -10436,10 +12243,10 @@ imgui.OnInitialize(function()
 	imgui.GetIO().ConfigFlags = imgui.ConfigFlags.NoMouseCursorChange
 
 	function TextEditCallback(data)
-		MODULE.INPUT.CURSOR_POS = data.CursorPos
 		if data.CursorPos ~= MODULE.INPUT.CURSOR_POS or data.SelectionStart ~= MODULE.INPUT.SELECTION_START or data.SelectionEnd ~= MODULE.INPUT.SELECTION_END then
 			MODULE.INPUT.USER_MOVED_CURSOR = true
 		end
+		MODULE.INPUT.CURSOR_POS = data.CursorPos
 		MODULE.INPUT.SELECTION_START = data.SelectionStart
 		MODULE.INPUT.SELECTION_END = data.SelectionEnd
 		return 0
@@ -10460,22 +12267,7 @@ local function begin_account_switch(name)
 		switch_account(name)
 	end)
 end
-local function background_dim_color(alpha_override)
-    local alpha = alpha_override or ((settings.ui.background_transparent or 75) / 100)
-    local ok, col = pcall(function()
-        local c = imgui.GetStyle().Colors[imgui.Col.WindowBg]
-        return imgui.ImVec4(c.x, c.y, c.z, alpha)
-    end)
-    if ok and col then return col end
-    local th = settings.ui.theme
-    if th == 2 then
-        return imgui.ImVec4(0.92, 0.92, 0.95, alpha)
-    elseif th == 0 and MODULE.Main and MODULE.Main.mmcolor then
-        local m = MODULE.Main.mmcolor
-        return imgui.ImVec4(m[0], m[1], m[2], alpha)
-    end
-    return imgui.ImVec4(0.06, 0.06, 0.08, alpha)
-end
+
 local SB_ACTION_LIST = {
 	{ key = 'afind', label = 'Авто-поиск (/afind)', icon = fa.CIRCLE_ARROW_RIGHT, modes = { police = true, fbi = true } },
 	{ key = 'sum', label = 'Выдать розыск (/sum)', icon = fa.STAR, modes = { police = true, fbi = true } },
@@ -10497,7 +12289,7 @@ end
 
 local function sb_run_action(key, id)
     if is_custom_cmd_enabled(key) == false then
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда /' .. get_custom_cmd(key) .. ' отключена в настройках.', message_color)
+        net_toast('Команда /' .. get_custom_cmd(key) .. ' отключена в настройках.', { tone = 'warn', title = 'Команды', icon = 'TERMINAL' })
         return
     end
 	local fn = CUSTOM_CMD_HANDLERS and CUSTOM_CMD_HANDLERS[key]
@@ -10511,8 +12303,8 @@ local function sb_run_action(key, id)
 		MODULE.Edgo.Window[0] = true
 		return
 	end
-	local c = cmds[key]
-	if c then sampSendChat('/' .. c .. ' ' .. tostring(id)) end
+	local c = get_custom_cmd(key) or (cmds and cmds[key])
+	if c and c ~= '' then sampSendChat('/' .. c .. ' ' .. tostring(id)) end
 end
 
 local function dep_quick_replies()
@@ -10656,31 +12448,148 @@ local function dep_quick_replies_editor()
 	end
 end
 
+do
+	local NY_SEEDS = nil
+	local NY_CORNERS = nil
+
+	local function ny_seeds()
+		if NY_SEEDS then return NY_SEEDS end
+		NY_SEEDS = {}
+		local rnd = 987654321
+		local function nxt()
+			rnd = (rnd * 1103515245 + 12345) % 2147483648
+			return rnd / 2147483648
+		end
+		for i = 1, 40 do
+			NY_SEEDS[i] = {
+				x = nxt(), y = nxt(),
+				sp = 0.030 + nxt() * 0.070,
+				r = 0.9 + nxt() * 1.3,
+				ph = nxt() * 6.283,
+				amp = 0.005 + nxt() * 0.016,
+			}
+		end
+		return NY_SEEDS
+	end
+
+	local NY_ACTIVE_AT, NY_ACTIVE_VAL = nil, false
+	function ny_active()
+		local m = settings.ui.newyear
+		if m == 'off' then return false end
+		if m == 'on' then return true end
+		local now = os.time()
+		if NY_ACTIVE_AT and now - NY_ACTIVE_AT < 30 then return NY_ACTIVE_VAL end
+		NY_ACTIVE_AT = now
+		local t = os.date('*t')
+		NY_ACTIVE_VAL = (t.month == 12 and t.day >= 20) or (t.month == 1 and t.day <= 8)
+		return NY_ACTIVE_VAL
+	end
+
+	local NY_DARK = {
+		{1.00, 0.32, 0.32}, {1.00, 0.80, 0.26}, {0.36, 0.90, 0.46},
+		{0.42, 0.80, 1.00}, {0.86, 0.52, 1.00},
+	}
+	local NY_LIGHT = {
+		{0.76, 0.10, 0.10}, {0.66, 0.44, 0.00}, {0.04, 0.46, 0.19},
+		{0.07, 0.40, 0.74}, {0.46, 0.16, 0.66},
+	}
+
+	local function ny_corners(im)
+		if NY_CORNERS then return NY_CORNERS end
+		local f = im.ImDrawFlags
+		if type(f) == 'table' and tonumber(f.RoundCornersAll) then
+			NY_CORNERS = tonumber(f.RoundCornersAll)
+		else
+			local c = im.ImDrawCornerFlags
+			NY_CORNERS = (type(c) == 'table' and tonumber(c.All)) or 15
+		end
+		return NY_CORNERS
+	end
+
+	local function ny_edge(x0, y0, w, h, t)
+		local d = t * 2 * (w + h)
+		if d < w then return x0 + d, y0 end
+		d = d - w
+		if d < h then return x0 + w, y0 + d end
+		d = d - h
+		if d < w then return x0 + w - d, y0 + h end
+		d = d - w
+		return x0, y0 + h - d
+	end
+
+	local function ny_decorate(im, name, wp, ws, dpi)
+		local dl = im.GetForegroundDrawList()
+		if not dl then return end
+		local st = im.GetStyle()
+		local light = (settings.ui.theme == 2)
+		local t = im.GetTime()
+		local hash = 0
+		for i = 1, #name do hash = (hash + name:byte(i) * i) % 997 end
+
+		if settings.ui.ny_snow ~= false and type(dl.PushClipRect) == 'function' then
+			local seeds = ny_seeds()
+			local cnt = math.max(10, math.min(#seeds, math.floor((ws.x * ws.y) / (11000 * dpi * dpi))))
+			local a = light and 0.30 or 0.38
+			local c1 = im.GetColorU32Vec4(im.ImVec4(1, 1, 1, a))
+			local c2 = im.GetColorU32Vec4(im.ImVec4(1, 1, 1, a * 0.5))
+			dl:PushClipRect(im.ImVec2(wp.x, wp.y), im.ImVec2(wp.x + ws.x, wp.y + ws.y), true)
+			for i = 1, cnt do
+				local s = seeds[(i + hash) % #seeds + 1]
+				local fy = (s.y + t * s.sp) % 1.0
+				local fx = (s.x + s.amp * math.sin(t * 0.7 + s.ph)) % 1.0
+				dl:AddCircleFilled(im.ImVec2(wp.x + fx * ws.x, wp.y + fy * ws.y),
+					s.r * dpi, (i % 3 == 0) and c2 or c1, 6)
+			end
+			dl:PopClipRect()
+		end
+
+		if settings.ui.ny_garland ~= false then
+			local off = 5 * dpi
+			local gx, gy = wp.x - off, wp.y - off
+			local gw, gh = ws.x + off * 2, ws.y + off * 2
+			local wr = light and 0.28 or 0.58
+			dl:AddRect(im.ImVec2(gx, gy), im.ImVec2(gx + gw, gy + gh),
+				im.GetColorU32Vec4(im.ImVec4(wr * 0.7, wr, wr * 0.7, 0.55)),
+				st.WindowRounding + off, ny_corners(im), math.max(1, dpi))
+			local pal = light and NY_LIGHT or NY_DARK
+			local n = math.max(10, math.min(24, math.floor((2 * (gw + gh)) / (36 * dpi))))
+			local r = 2.5 * dpi
+			for i = 0, n - 1 do
+				local px, py = ny_edge(gx, gy, gw, gh, i / n)
+				local c = pal[(i % #pal) + 1]
+				local b = 0.40 + 0.60 * (0.5 + 0.5 * math.sin(t * 2.2 + i * 0.8))
+				dl:AddCircleFilled(im.ImVec2(px, py), r * 2.1,
+					im.GetColorU32Vec4(im.ImVec4(c[1], c[2], c[3], 0.12 * b)), 8)
+				dl:AddCircleFilled(im.ImVec2(px, py), r,
+					im.GetColorU32Vec4(im.ImVec4(c[1] * b, c[2] * b, c[3] * b, 1)), 8)
+			end
+		end
+	end
+
+	if type(imgui) == 'table' and type(imgui.Begin) == 'function' and not _G.__ah_ny_wrapped then
+		_G.__ah_ny_wrapped = true
+		local orig_begin = imgui.Begin
+		imgui.Begin = function(name, ...)
+			local visible = orig_begin(name, ...)
+			if visible and ny_active() then
+				pcall(function()
+					local nm = tostring(name or '')
+					if nm:find('##ahm_notify', 1, true) then return end
+					local dpi = tonumber(settings.ui.dpi) or 1
+					local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize()
+					if ws.x < 180 * dpi or ws.y < 90 * dpi then return end
+					ny_decorate(imgui, nm, wp, ws, dpi)
+				end)
+			end
+			return visible
+		end
+	end
+end
+
 imgui.OnFrame(
 	function() return MODULE.Edgo.Window[0] end,
 	function(player)
-		if type(background_dim_color) == 'function' then
-			local dsx, dsy = sizeX, sizeY
-			pcall(function()
-				local d = imgui.GetIO().DisplaySize
-				if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-			end)
-			local PAD = 200
-			local st = imgui.GetStyle()
-			local old_round, old_border = nil, nil
-			pcall(function() old_round  = st.WindowRounding  end)
-			pcall(function() old_border = st.WindowBorderSize end)
-			pcall(function() st.WindowRounding  = 0 end)
-			pcall(function() st.WindowBorderSize = 0 end)
-			imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-			imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-			imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-			imgui.Begin('##dim_edgo', nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-			imgui.End()
-			imgui.PopStyleColor()
-			pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-			pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-		end
+		draw_dim_background('##dim_edgo')
 		settings.windows_pos.edgo_menu = settings.windows_pos.edgo_menu or { x = sizeX / 2 - 180, y = sizeY / 2 - 160 }
 		imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.edgo_menu.x, settings.windows_pos.edgo_menu.y), imgui.Cond.FirstUseEver)
 		imgui.Begin(getHelperIcon() .. u8" ЭБГО / EDGO " .. getHelperIcon() .. '##edgo_menu', MODULE.Edgo.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
@@ -10759,33 +12668,9 @@ imgui.OnFrame(
 	function() return MODULE.Cruise.Window[0] end,
 	function(player)
 		settings.windows_pos.cruise_menu = settings.windows_pos.cruise_menu or { x = sizeX / 2 - 170, y = sizeY / 2 - 180 }
-		if type(background_dim_color) == 'function' then
-			local dsx, dsy = sizeX, sizeY
-			pcall(function()
-				local d = imgui.GetIO().DisplaySize
-				if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-			end)
-			local PAD = 200
-			local st = imgui.GetStyle()
-			local old_round, old_border = nil, nil
-			pcall(function() old_round  = st.WindowRounding  end)
-			pcall(function() old_border = st.WindowBorderSize end)
-			pcall(function() st.WindowRounding  = 0 end)
-			pcall(function() st.WindowBorderSize = 0 end)
-			imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-			imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-			imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-			imgui.Begin('##cruise_dim', nil,
-				imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-				imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-			imgui.End()
-			imgui.PopStyleColor()
-			pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-			pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-		end
+		draw_dim_background('##cruise_dim')
        imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.cruise_menu.x, settings.windows_pos.cruise_menu.y), imgui.Cond.FirstUseEver)
-        imgui.Begin((fa.COMPASS or fa.CIRCLE_INFO) .. u8" Адаптивный круиз-контроль / CRUISE " .. (fa.COMPASS or fa.CIRCLE_INFO) .. '##cruise_menu', MODULE.Cruise.Window,
+        imgui.Begin((fa.COMPASS or fa.CIRCLE_INFO) .. u8" Адаптивный круиз-контроль " .. (fa.COMPASS or fa.CIRCLE_INFO) .. '##cruise_menu', MODULE.Cruise.Window,
             imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
         change_dpi()
         player.HideCursor = false
@@ -10847,15 +12732,15 @@ imgui.OnFrame(
         imgui.Text((fa.COMPASS or fa.CIRCLE_INFO) .. u8' Обычный маршрут:')
         if imgui.Button((fa.CIRCLE_ARROW_RIGHT or fa.CIRCLE_INFO) .. u8' Поехать к метке', imgui.ImVec2(imgui.GetMiddleButtonX(2), H)) then
             if not in_car then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала сядьте в транспортное средство.', message_color)
+                notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Сначала сядьте в транспортное средство.', message_color)
             elseif not engine then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Заведите двигатель транспортного средства.', message_color)
+                notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Заведите двигатель транспортного средства.', message_color)
             elseif not is_drv then
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы должны быть водителем.', message_color)
+                notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Вы должны быть водителем.', message_color)
             else
                 cc.wait_point = true
                 if not has_marker then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Поставьте метку на карту - маршрут запустится автоматически.', message_color)
+                    notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Поставьте метку на карту - маршрут запустится автоматически.', message_color)
                 end
             end
         end
@@ -10864,14 +12749,16 @@ imgui.OnFrame(
         if imgui.Button((fa.CIRCLE_XMARK or fa.CIRCLE_STOP) .. u8' Стоп', imgui.ImVec2(imgui.GetMiddleButtonX(2), H)) then
             cruise_deactivate(nil)
         end
+        if not MODULE.Cruise._auto_cb then MODULE.Cruise._auto_cb = imgui.new.bool(settings.general.cruise_auto_accept == true) end
+        if not MODULE.Cruise._hud_cb then MODULE.Cruise._hud_cb = imgui.new.bool(settings.general.cruise_hud ~= false) end
         if imgui.Checkbox(u8'Авто-старт по метке (поедет сам, как только поставите метку)##cruise_auto', MODULE.Cruise._auto_cb) then
             settings.general.cruise_auto_accept = MODULE.Cruise._auto_cb[0]; save_settings()
         end
+        if imgui.IsItemHovered() then imgui.SetTooltip(u8'Без RP-отыгровки, чтобы не спамить в чат при каждой метке') end
         if imgui.Checkbox(u8'Показывать HUD во время езды (координаты, дистанция, скорость)##cruise_hud', MODULE.Cruise._hud_cb) then
             settings.general.cruise_hud = MODULE.Cruise._hud_cb[0]; save_settings()
         end
         if imgui.IsItemHovered() then imgui.SetTooltip(u8'Компактное окно поверх игры с данными о маршруте') end
-        if imgui.IsItemHovered() then imgui.SetTooltip(u8'Без RP-отыгровки, чтобы не спамить в чат при каждой метке') end
         imgui.Separator()
         imgui.Text((fa.STAR or fa.CIRCLE_INFO) .. u8' Преследование (погоня):')
         imgui.PushItemWidth(W * 0.62)
@@ -10887,56 +12774,30 @@ imgui.OnFrame(
         else
             if imgui.Button((fa.CIRCLE_ARROW_RIGHT or fa.CIRCLE_INFO) .. u8' Начать', imgui.ImVec2(W * 0.36, 22 * settings.ui.dpi)) then
                 if not can_drive then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала сядьте за руль заведённого т/с.', message_color)
+                    notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Сначала сядьте за руль заведённого т/с.', message_color)
                 elseif not pid or not sampIsPlayerConnected(pid) then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Введите корректный ID цели, находящейся в сети.', message_color); play_sound()
+                    notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Введите корректный ID цели, находящейся в сети.', message_color); play_sound()
                 else
+                    cc.pursuit_gen = (cc.pursuit_gen or 0) + 1
+                    local gen = cc.pursuit_gen
                     cc.pursuit_active = true; cc.pursuit_target_id = pid; cc.active = true
                     cc.driving = false; cc.last_drive_set = 0
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Преследование цели ' .. message_color_hex .. (sampGetPlayerNickname(pid) or '?') .. '[' .. pid .. ']{ffffff} запущено.', message_color)
+                    cc.pursuit_since = os.clock()
+                    notify('cruise', '[' .. CHAT_PREFIX .. '] {ffffff}Преследование цели ' .. message_color_hex .. (sampGetPlayerNickname(pid) or '?') .. '[' .. pid .. ']{ffffff} запущено.', message_color)
                     lua_thread.create(function()
                         local my_id = pid
-                        local function alive() return cc.pursuit_active and cc.pursuit_target_id == my_id and sampIsPlayerConnected(my_id) end
+                        local function alive()
+                            return cc.pursuit_active and cc.pursuit_gen == gen
+                                and cc.pursuit_target_id == my_id and sampIsPlayerConnected(my_id)
+                        end
                         while alive() do sampSendChat('/find ' .. my_id); wait(3000) end
-                        if cc.pursuit_target_id == my_id and cc.pursuit_active then
+                        if cc.pursuit_gen == gen and cc.pursuit_target_id == my_id and cc.pursuit_active then
                             cruise_deactivate('Цель преследования отключилась от сервера.')
                         end
                     end)
                 end
             end
         end
-        imgui.Separator()
-        imgui.Text((fa.GEAR or fa.CIRCLE_INFO) .. u8' Настройки вождения:')
-		imgui.Text(u8'Скорость (км/ч)')
-		if imgui.IsItemHovered() then imgui.SetTooltip(u8'Целевая скорость в км/ч') end
-        imgui.PushItemWidth(W)
-        if imgui.SliderFloat('##cruise_speed', MODULE.Cruise.speed_slider, 10, 120, '%.0f') then
-            settings.general.cruise_speed = math.floor(MODULE.Cruise.speed_slider[0]); save_settings()
-        end
-        imgui.Text(u8'Радиус прибытия')
-        if imgui.IsItemHovered() then imgui.SetTooltip(u8'На каком расстоянии от цели считать, что приехали (игровые метры)') end
-        if imgui.SliderFloat('##cruise_radius', MODULE.Cruise.radius_slider, 5, 50, '%.0f') then
-            settings.general.cruise_radius = math.floor(MODULE.Cruise.radius_slider[0]); save_settings()
-        end
-        imgui.Text(u8'Поведение на дороге')
-        if combo_ok then
-            if imgui.Combo('##cruise_ride', MODULE.Cruise.ride_combo, MODULE.Cruise.ride_ImItems, #MODULE.Cruise._ride_labels) then
-                settings.general.cruise_ride = ride_vals[MODULE.Cruise.ride_combo[0] + 1]; save_settings()
-            end
-        end
-        imgui.Text(u8'Поведение в трафике')
-        if imgui.IsItemHovered() then imgui.SetTooltip(u8'Как машина ведёт себя со светофорами и другими авто') end
-        if combo_ok then
-            if imgui.Combo('##cruise_drive', MODULE.Cruise.drive_combo, MODULE.Cruise.drive_ImItems, #MODULE.Cruise._drive_labels) then
-                settings.general.cruise_drive = drive_vals[MODULE.Cruise.drive_combo[0] + 1]; save_settings()
-            end
-        end
-        imgui.PopItemWidth()
-        if imgui.Checkbox(u8'Если застрял - пробиваться через машины##cruise_aggr', MODULE.Cruise._aggr_cb) then
-            settings.general.cruise_aggressive = MODULE.Cruise._aggr_cb[0]; save_settings()
-        end
-        if imgui.IsItemHovered() then imgui.SetTooltip(u8'При застревании переключится на проезд через машины; иначе остановится') end
-
         local posX, posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y
         if posX ~= settings.windows_pos.cruise_menu.x or posY ~= settings.windows_pos.cruise_menu.y then
             settings.windows_pos.cruise_menu = { x = posX, y = posY }; save_settings()
@@ -11155,56 +13016,7 @@ imgui.OnFrame(
 		change_dpi()
 		if imgui.BeginTabBar(u8'Привет!') then
 			if imgui.BeginTabItem(fa.HOUSE..u8' Главное меню') then
-				if not _G.helper_logo and not _G.helper_logo_failed then
-					local path = config_dir .. '/Resourse/logo.png'
-					if doesFileExist(path) then
-						local temp_path = os.getenv('TEMP') or os.getenv('TMP') or getWorkingDirectory()
-						local safe_path = temp_path .. '/ah_logo_' .. (thisScript and thisScript().thisScriptName or 'helper'):gsub('[^%w%.%-]', '') .. '.png'
-						local copy_ok = pcall(function()
-							local f = io.open(path, 'rb')
-							if not f then error('src') end
-							local data = f:read('*a')
-							f:close()
-							local g = io.open(safe_path, 'wb')
-							if not g then error('dst') end
-							g:write(data)
-							g:close()
-						end)
-						local load_path = copy_ok and safe_path or path
-						local ok, tex_or_err = pcall(imgui.CreateTextureFromFile, load_path)
-						if ok and tex_or_err and type(tex_or_err) ~= 'string' then
-							_G.helper_logo = tex_or_err
-						else
-							_G.helper_logo_failed = true
-							_G.helper_logo_error = tostring(tex_or_err or 'unknown')
-						end
-					else
-						_G.helper_logo_failed = true
-						_G.helper_logo_error = 'Файл не найден'
-					end
-				end
-				if _G.helper_logo then
-					local draw_ok = pcall(imgui.Image, _G.helper_logo, imgui.ImVec2(589 * settings.ui.dpi, 161 * settings.ui.dpi))
-					if not draw_ok then
-						_G.helper_logo = nil
-						_G.helper_logo_failed = true
-					end
-				elseif _G.helper_logo_failed then
-					if imgui.BeginChild('##1000000000000', imgui.ImVec2(589 * settings.ui.dpi, 161 * settings.ui.dpi), true) then
-						imgui.Text("\n\n\n")
-						imgui.CenterTextDisabled(u8('Не удалось загрузить дополнительные ресурсы хелпера!\n\n'))
-						if _G.helper_logo_error then
-							imgui.CenterTextDisabled(u8('Ошибка: ' .. _G.helper_logo_error))
-						end
-						imgui.CenterTextDisabled(u8('Для автоматической загрузки временно включите VPN или скачайте файлы вручную'))
-						imgui.CenterUnderlineText("https://github.com/GreenTechYT/arizona-helper-unlimited")
-						if imgui.IsItemClicked() then openLink('https://github.com/GreenTechYT/arizona-helper-unlimited/tree/main/Resourse') end
-						imgui.EndChild()
-					end
-				else
-					imgui.BeginChild('##logo_warmup', imgui.ImVec2(589 * settings.ui.dpi, 161 * settings.ui.dpi), false)
-					imgui.EndChild()
-				end
+				draw_helper_logo(589 * settings.ui.dpi, 161 * settings.ui.dpi, '##logo_main')
 				if imgui.BeginChild('##2', imgui.ImVec2(589 * settings.ui.dpi, 169 * settings.ui.dpi), true) then
 					if not modules.player or not modules.player.data then
 						imgui.CenterTextDisabled(u8'Данные игрока не загружены')
@@ -11245,6 +13057,7 @@ imgui.OnFrame(
 								save_module('player')
 								imgui.CloseCurrentPopup()
 							end
+							imgui.PopFont()
 							imgui.EndPopup()
 						end
 						imgui.SetColumnWidth(-1, 100 * settings.ui.dpi)
@@ -11272,15 +13085,35 @@ imgui.OnFrame(
 						imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 						if imgui.BeginPopupModal(getUserIcon() .. u8' Акцент персонажа ' .. getUserIcon() .. '##accent', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 							change_dpi()
+							local accent_gray = imgui.ImVec4(0.5, 0.5, 0.5, 1.0)
 							if imgui.Checkbox('##MODULE.Main.checkbox.accent_enable', MODULE.Main.checkbox.accent_enable) then
 								settings.general.accent_enable = MODULE.Main.checkbox.accent_enable[0]
 								save_settings()
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(u8'Работоспособность акцента') end
 							imgui.SameLine()
+							local accent_off = MODULE.Main.checkbox.accent_enable[0] ~= true
+							if accent_off then imgui.PushStyleColor(imgui.Col.Text, accent_gray) end
 							imgui.PushItemWidth(375 * settings.ui.dpi)
 							imgui.InputTextWithHint(u8'##accent_input', u8('Введите акцент вашего персонажа...'), MODULE.Main.input, 256)
 							imgui.PopItemWidth()
+							local accent_editing = imgui.IsItemActive()
+							local accent_rect_min = imgui.GetItemRectMin()
+							local accent_rect_w = imgui.GetItemRectSize().x
+							if accent_off then imgui.PopStyleColor() end
+							if accent_off and not accent_editing and settings.ui.theme == 2 then
+								local raw = u8:decode(ffi.string(MODULE.Main.input))
+								if raw ~= '' then
+									local st = imgui.GetStyle()
+									local txt_u8 = su8(raw)
+									if imgui.CalcTextSize(txt_u8).x <= (accent_rect_w - 2 * st.FramePadding.x) then
+										local cur_before = imgui.GetCursorPos()
+										imgui.SetCursorScreenPos(imgui.ImVec2(accent_rect_min.x + st.FramePadding.x, accent_rect_min.y + st.FramePadding.y))
+										ol_text(accent_gray, txt_u8, true)
+										imgui.SetCursorPos(cur_before)
+									end
+								end
+							end
 							if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##cancel_accent', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 							imgui.SameLine()
 							if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##save_accent', imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then
@@ -11290,6 +13123,7 @@ imgui.OnFrame(
 								save_module('player')
 								imgui.CloseCurrentPopup()
 							end
+							imgui.PopFont()
 							imgui.EndPopup()
 						end
 						imgui.Columns(1)
@@ -11460,6 +13294,7 @@ imgui.OnFrame(
 			if imgui.BeginTabItem(fa.RECTANGLE_LIST..u8' Команды') then
 				if imgui.BeginTabBar('Список всех команд') then
 					if imgui.BeginTabItem(fa.BARS..u8' Стандартные команды ') then
+						local gray_col = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
 						imgui.PushItemWidth(-1)
 						imgui.InputTextWithHint('##cmd_search_standard', u8'Поиск команд...', MODULE.Main.cmd_search, 128)
 						imgui.PopItemWidth()
@@ -11492,7 +13327,8 @@ imgui.OnFrame(
 							local pad = imgui.GetStyle().FramePadding.x
 							local bw1 = imgui.CalcTextSize(icon_toggle).x + pad * 2
 							local bw2 = imgui.CalcTextSize(fa.PEN_TO_SQUARE).x + pad * 2
-							local total = bw1 + bw2 + imgui.GetStyle().ItemSpacing.x
+							local bw3 = imgui.CalcTextSize(fa.GEAR).x + pad * 2
+							local total = bw1 + bw2 + bw3 + imgui.GetStyle().ItemSpacing.x * 2
 							local x0 = imgui.GetCursorPosX()
 							local cw = imgui.GetColumnWidth()
 							local start_x = x0 + (cw - total) * 0.5
@@ -11509,14 +13345,19 @@ imgui.OnFrame(
 								end
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(u8(ahm_on and 'Отключить команду' or 'Включить команду')) end
-							
 							imgui.SameLine()
 							if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##ahm_edit_btn') then
 								if not MODULE.Main.ahm_name_buf then MODULE.Main.ahm_name_buf = imgui.new.char[32](u8(ahm_cmd_name)) else imgui.StrCopy(MODULE.Main.ahm_name_buf, u8(ahm_cmd_name)) end
 								imgui.OpenPopup(fa.TERMINAL .. u8' Редактирование команды /ahm ' .. fa.TERMINAL .. '##ahm_edit_popup')
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(u8('Изменить название команды')) end
-							
+							imgui.SameLine()
+							imgui.PushStyleColor(imgui.Col.Text, gray_col)
+							imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+							imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+							imgui.SmallButton(fa.GEAR .. '##ahm_noset')
+							imgui.PopStyleColor(3)
+							if imgui.IsItemHovered() then imgui.SetTooltip(u8'Для этой команды нет дополнительных настроек') end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							if imgui.BeginPopupModal(fa.TERMINAL .. u8' Редактирование команды /ahm ' .. fa.TERMINAL .. '##ahm_edit_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
 								change_dpi()
@@ -11539,12 +13380,12 @@ imgui.OnFrame(
 										if settings.general.ahm_enabled ~= false then
 											pcall(sampRegisterChatCommand, new_name, CUSTOM_CMD_HANDLERS.ahm)
 										end
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда мессенджера изменена на ' .. message_color_hex .. '/' .. new_name, message_color)
+										notify('messenger', '[' .. CHAT_PREFIX .. '] {ffffff}Команда мессенджера изменена на ' .. message_color_hex .. '/' .. new_name, message_color)
 										imgui.CloseCurrentPopup()
 									elseif new_name == old_name then
 										imgui.CloseCurrentPopup()
 									else
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка: используйте только английские буквы и цифры!', message_color)
+										net_toast('В названии команды допустимы только английские буквы, цифры и _', { tone = 'warn', title = 'Команды', icon = 'TRIANGLE_EXCLAMATION' })
 									end
 								end
 								imgui.PopFont()
@@ -11557,7 +13398,10 @@ imgui.OnFrame(
 							local cmd_query_raw = u8:decode(ffi.string(MODULE.Main.cmd_search))
 
 							for index, item in ipairs(modules.custom_commands.data) do
-								local show = item.editable
+								local show = true
+								if show and item.weather and not settings.general.wt_enable then show = false end
+								if show and item.hidden then show = false end
+								if show and item.camera and not settings.general.camhack then show = false end
 								if show and item.key == 'frp' and rank_number < 6 then show = false end
 								if show and (item.key == 'lm' or item.key == 'spcar' or item.key == 'fcleaner') and rank_number < 9 then show = false end
 								if show and (item.key == 'members' or item.key == 'dep' or item.key == 'sob') and isMode('none') then show = false end
@@ -11595,6 +13439,7 @@ imgui.OnFrame(
 									local pad = st.FramePadding.x
 									local icon_toggle = item.enable and fa.TOGGLE_ON or fa.TOGGLE_OFF
 									local is_edgo = (item.key == 'edgo')
+									local is_cruise = (item.key == 'cruise')
 									local is_frp = (item.key == 'frp')
 									local is_post = (item.key == 'post')
 									local is_wanteds = (item.key == 'wanteds') 
@@ -11603,11 +13448,11 @@ imgui.OnFrame(
 									local is_forensic = (item.key == 'forensic')
 									local is_sobes = (item.key == 'sob')
 									local is_dep = (item.key == 'dep')
-									local has_gear = is_afind or is_forensic or is_edgo or is_post or is_patrool or is_frp or is_wanteds or is_sobes or is_dep
+									local is_cam = (item.key == 'cam')
 									local bw1 = imgui.CalcTextSize(icon_toggle).x + pad * 2
 									local bw2 = imgui.CalcTextSize(fa.PEN_TO_SQUARE).x + pad * 2
-									local bw3 = has_gear and (imgui.CalcTextSize(fa.GEAR).x + pad * 2) or 0
-									local total = bw1 + bw2 + bw3 + st.ItemSpacing.x * (has_gear and 2 or 1)
+									local bw3 = imgui.CalcTextSize(fa.GEAR).x + pad * 2
+									local total = bw1 + bw2 + bw3 + st.ItemSpacing.x * 2
 									local x0 = imgui.GetCursorPosX()
 									local cw = imgui.GetColumnWidth()
 									local start_x = x0 + (cw - total) * 0.5
@@ -11662,6 +13507,35 @@ imgui.OnFrame(
 											imgui.OpenPopup(fa.GEAR .. u8' Настройки /edgo ' .. fa.GEAR .. '##cc_edgo_settings_popup')
 										end
 										if imgui.IsItemHovered() then imgui.SetTooltip(u8("Настройки пробива ЭБГО /edgo")) end	
+									elseif is_cruise then
+										imgui.SameLine()
+										if imgui.SmallButton(fa.GEAR .. '##cc_cruise_set_' .. index) then
+											local cc = MODULE.Cruise
+											if not cc.speed_slider then cc.speed_slider = imgui.new.float(settings.general.cruise_speed or 28) end
+											if not cc.radius_slider then cc.radius_slider = imgui.new.float(settings.general.cruise_radius or 15) end
+											if not cc._aggr_cb then cc._aggr_cb = imgui.new.bool(settings.general.cruise_aggressive ~= false) end
+											if not cc.ride_combo then cc.ride_combo = imgui.new.int(0) end
+											if not cc.drive_combo then cc.drive_combo = imgui.new.int(2) end
+											if not cc._ride_labels then
+												cc._ride_labels = { u8'Держаться своей полосы', u8'Ехать напрямую, не сворачивая', u8'Занимать всю ширину дороги' }
+												cc.ride_ImItems = imgui.new['const char*'][#cc._ride_labels](cc._ride_labels)
+											end
+											if not cc._drive_labels then
+												cc._drive_labels = { u8'Стоп на светофорах и перед машинами', u8'Стоп на светофорах, объезжать машины', u8'Проезжать светофоры, объезжать машины', u8'Проезжать светофоры, стоп перед машинами', u8'Ехать через всё, не останавливаясь' }
+												cc.drive_ImItems = imgui.new['const char*'][#cc._drive_labels](cc._drive_labels)
+											end
+											local ride_vals = {0, 2, 3}
+											local drive_vals = {0, 5, 2, 4, 7}
+											cc.speed_slider[0] = settings.general.cruise_speed or 28
+											cc.radius_slider[0] = settings.general.cruise_radius or 15
+											cc._aggr_cb[0] = settings.general.cruise_aggressive ~= false
+											local rv = settings.general.cruise_ride or 0
+											local dv = settings.general.cruise_drive or 2
+											cc.ride_combo[0] = 0; for i, v in ipairs(ride_vals) do if v == rv then cc.ride_combo[0] = i - 1 end end
+											cc.drive_combo[0] = 2; for i, v in ipairs(drive_vals) do if v == dv then cc.drive_combo[0] = i - 1 end end
+											imgui.OpenPopup(fa.GEAR .. u8' Настройки /cruise ' .. fa.GEAR .. '##cc_cruise_settings_popup')
+										end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Настройки вождения круиз-контроля /cruise') end								
 									elseif is_frp then
 										imgui.SameLine()
 										if imgui.SmallButton(fa.GEAR .. '##cc_frp_set_' .. index) then
@@ -11706,11 +13580,13 @@ imgui.OnFrame(
 										imgui.SameLine()
 										if imgui.SmallButton(fa.GEAR .. '##cc_patrool_set_' .. index) then
 											MODULE.PatroolSettings = MODULE.PatroolSettings or {}
+											local patrool_md_mode = isMode('army') or isMode('prison')
+											local patrool_auto_saved = patrool_md_mode and settings.md.auto_doklad_patrool or settings.mj.auto_doklad_patrool
 											if not MODULE.PatroolSettings.auto_doklad then
-												MODULE.PatroolSettings.auto_doklad = imgui.new.bool(settings.mj.auto_doklad_patrool ~= false)
+												MODULE.PatroolSettings.auto_doklad = imgui.new.bool(patrool_auto_saved ~= false)
 												MODULE.PatroolSettings.period_slider = imgui.new.int(settings.mj.patrool_doklad_period or 5)
 											else
-												MODULE.PatroolSettings.auto_doklad[0] = settings.mj.auto_doklad_patrool ~= false
+												MODULE.PatroolSettings.auto_doklad[0] = patrool_auto_saved ~= false
 												MODULE.PatroolSettings.period_slider[0] = settings.mj.patrool_doklad_period or 5
 											end
 											imgui.OpenPopup(fa.GEAR .. u8' Настройки /patrool ' .. fa.GEAR .. '##cc_patrool_settings_popup')
@@ -11752,8 +13628,22 @@ imgui.OnFrame(
 										if imgui.SmallButton(fa.GEAR .. '##cc_dep_set_' .. index) then
 											imgui.OpenPopup(fa.COMMENTS .. u8' Быстрые ответы')
 										end
-										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Быстрые ответы рации департамента')) end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Быстрые ответы рации департамента') end
 										dep_quick_replies_editor()
+									elseif is_cam then
+										imgui.SameLine()
+										if imgui.SmallButton(fa.GEAR .. '##cc_cam_set_' .. index) then
+											imgui.OpenPopup(fa.CAMERA .. u8' Настройки свободной камеры ' .. fa.CAMERA .. '##cc_cam_settings_popup')
+										end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Настройки клавиш свободной камеры /cam') end
+									else
+										imgui.SameLine()
+										imgui.PushStyleColor(imgui.Col.Text, gray_col)
+										imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+										imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+										imgui.SmallButton(fa.GEAR .. '##cc_noset_' .. index)
+										imgui.PopStyleColor(3)
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Для этой команды нет дополнительных настроек') end
 									end
 									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 									imgui.SetNextWindowSize(imgui.ImVec2(600 * settings.ui.dpi, 425 * settings.ui.dpi), imgui.Cond.FirstUseEver)
@@ -11765,9 +13655,9 @@ imgui.OnFrame(
 										local btn_w = (imgui.GetContentRegionAvail().x - (btn_count - 1) * stb.ItemSpacing.x) / btn_count
 										local btn_h = 25 * settings.ui.dpi
 										if imgui.BeginChild('##cc_edit', imgui.ImVec2(589 * settings.ui.dpi, 361 * settings.ui.dpi), true) then
-											imgui.CenterText(fa.FILE_LINES .. u8' Описание команды (нельзя изменить):')
+											imgui.CenterText(fa.FILE_LINES .. u8' Описание команды:')
 											imgui.PushItemWidth(579 * settings.ui.dpi)
-											imgui.InputText("##cc_desc_display", edit.input_description, 256, imgui.InputTextFlags.ReadOnly)
+											imgui.InputText("##cc_desc_display", edit.input_description, 256)
 											imgui.Separator()
 											imgui.CenterText(fa.TERMINAL .. u8' Команда для использования в чате (без /):')
 											imgui.PushItemWidth(579 * settings.ui.dpi)
@@ -11789,8 +13679,8 @@ imgui.OnFrame(
 											imgui.Separator()
 											imgui.CenterText(fa.FILE_WORD .. u8' Текстовый бинд команды:')
 											imgui.InputTextMultiline("##cc_input_text", edit.input_text, 8192, imgui.ImVec2(579 * settings.ui.dpi, 173 * settings.ui.dpi), imgui.InputTextFlags.CallbackAlways + imgui.InputTextFlags.CallbackCompletion, TextEditCallback)
-										imgui.EndChild()
 										end
+										imgui.EndChild()
 										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##cc_cancel', imgui.ImVec2(btn_w, btn_h)) then imgui.CloseCurrentPopup() end
 										imgui.SameLine()
 									if imgui.Button(fa.CLOCK .. u8' Задержка##cc_wait', imgui.ImVec2(btn_w, btn_h)) then imgui.OpenPopup(fa.CLOCK .. u8' Задержка (в секундах) ' .. fa.CLOCK .. '##cc_' .. index) end
@@ -11821,35 +13711,44 @@ imgui.OnFrame(
 												imgui.NextColumn(); imgui.Text(u8('Доп.кастомная задержка')); imgui.NextColumn(); imgui.Text(u8('Вместо 5000 любое время в МС')); imgui.NextColumn()
 												imgui.Columns(1)
 												local last_category = nil
+												local tag_examples = get_binder_tag_examples()
 												for _, tag in ipairs(MODULE.Binder.tags) do
-													if tag.category ~= last_category then imgui.Columns(1); imgui.Separator(); imgui.BulletText(u8(tag.category)); imgui.Separator(); imgui.Columns(3, "cc_tags_columns", true); last_category = tag.category end
-													if imgui.Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", edit.input_text); imgui.CloseCurrentPopup() end
-													imgui.NextColumn(); imgui.Text(u8(tag.description)); imgui.NextColumn()
-													local example = ""
-													if tag.func and not tag.no_preview then
-														local ok, result = pcall(tag.func)
-														if ok and result then example = tostring(result) end
+													if binder_tag_visible(tag) then
+														if tag.category ~= last_category then imgui.Columns(1); imgui.Separator(); imgui.BulletText(u8(tag.category)); imgui.Separator(); imgui.Columns(3, "cc_tags_columns", true); last_category = tag.category end
+														if imgui.Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", edit.input_text); imgui.CloseCurrentPopup() end
+														imgui.NextColumn(); imgui.Text(u8(tag.description)); imgui.NextColumn()
+														local example = tag_examples[tag.key] or ''
+														imgui.Text(example); imgui.NextColumn()
 													end
-													imgui.Text(u8(example)); imgui.NextColumn()
 												end
-												imgui.Columns(1); imgui.EndChild()
+												imgui.Columns(1)
 											end
+											imgui.EndChild()
 											imgui.Separator()
 											if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cc_tags_close', imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then imgui.CloseCurrentPopup() end
 											imgui.EndPopup()
 										end
 										if not IS_MOBILE then
 											imgui.SameLine()
-											if imgui.Button(fa.KEYBOARD .. u8' Забиндить##cc_bind', imgui.ImVec2(btn_w, btn_h)) then
-												if item.arg == '' then
-													if hotkey_ok then
-														if hotkey.HotKeyIsEdit ~= nil then hotkey.HotKeyIsEdit = nil end
-														imgui.OpenPopup(fa.KEYBOARD .. u8' Бинд для команды ' .. '##cc_bind_popup_' .. index)
-													else
-														sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Данная функция недоступна: отсутствуют файлы библиотеки mimgui_hotkeys!', message_color)
-													end
-												else
-													sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Бинд доступен только для команд без аргументов.', message_color)
+											local bind_disabled = item.arg ~= ''
+											local bind_tip = u8'Бинд доступен только для команд без аргументов.'
+											if not bind_disabled and not hotkey_ok then
+												bind_disabled = true
+												bind_tip = u8'Данная функция недоступна: отсутствуют файлы библиотеки mimgui_hotkeys'
+											end
+											if bind_disabled then
+												imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+												imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+												imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+												imgui.Button(fa.KEYBOARD .. u8' Забиндить##cc_bind', imgui.ImVec2(btn_w, btn_h))
+												imgui.PopStyleColor(3)
+												if imgui.IsItemHovered() then
+													imgui.SetTooltip(bind_tip)
+												end
+											else
+												if imgui.Button(fa.KEYBOARD .. u8' Забиндить##cc_bind', imgui.ImVec2(btn_w, btn_h)) then
+													if hotkey.HotKeyIsEdit ~= nil then hotkey.HotKeyIsEdit = nil end
+													imgui.OpenPopup(fa.KEYBOARD .. u8' Бинд для команды ' .. '##cc_bind_popup_' .. index)
 												end
 											end
 											imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -11932,6 +13831,7 @@ imgui.OnFrame(
 												end
 												item.arg = new_arg
 												item.cmd = new_cmd
+												item.description = u8:decode(ffi.string(edit.input_description))
 												item.text = u8:decode(text_value):gsub('\n', '&')
 												item.waiting = string.format('%.1f', edit.waiting_slider[0])
 												item.bind = edit.change_bind or "[]"
@@ -11952,9 +13852,9 @@ imgui.OnFrame(
 												elseif new_arg == '{id} {arg}' then sig_text = ' [ID игрока] [аргумент]'
 												elseif new_arg == '{id} {number} {arg}' then sig_text = ' [ID игрока] [число] [аргумент]' end
 												if edit.key == 'afind' then
-													sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Используйте ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' [ID игрока]{ffffff}. Для остановки используйте ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' stop', message_color)
+													net_toast('Используйте ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' [ID игрока]{ffffff}. Остановка - ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' stop', { tone = 'info', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS' })
 												end
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. u8(new_cmd) .. sig_text .. ' {ffffff}успешно сохранена!', message_color)
+												notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. u8(new_cmd) .. sig_text .. ' {ffffff}успешно сохранена!', message_color)
 												imgui.CloseCurrentPopup()
 											end
 										end
@@ -12008,6 +13908,48 @@ imgui.OnFrame(
 								imgui.EndPopup()
 							end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+							imgui.SetNextWindowSize(imgui.ImVec2(340 * settings.ui.dpi, 0), imgui.Cond.Always)
+							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /cruise ' .. fa.GEAR .. '##cc_cruise_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+								change_dpi()
+								local cc = MODULE.Cruise
+								if cc and cc.speed_slider then
+									local ride_vals = {0, 2, 3}
+									local drive_vals = {0, 5, 2, 4, 7}
+									imgui.PushItemWidth(-1)
+									imgui.Text((fa.GAUGE or fa.CIRCLE_INFO) .. u8' Скорость (км/ч):')
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'Целевая скорость в км/ч') end
+									if imgui.SliderFloat('##cruise_set_speed', cc.speed_slider, 10, 120, '%.0f') then
+										settings.general.cruise_speed = math.floor(cc.speed_slider[0]); save_settings()
+									end
+									imgui.Separator()
+									imgui.Text((fa.RULER or fa.CIRCLE_INFO) .. u8' Радиус прибытия (м):')
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'На каком расстоянии от цели считать, что приехали') end
+									if imgui.SliderFloat('##cruise_set_radius', cc.radius_slider, 5, 50, '%.0f') then
+										settings.general.cruise_radius = math.floor(cc.radius_slider[0]); save_settings()
+									end
+									imgui.Separator()
+									imgui.Text((fa.ROAD or fa.CIRCLE_INFO) .. u8' Поведение на дороге:')
+									if imgui.Combo('##cruise_set_ride', cc.ride_combo, cc.ride_ImItems, #cc._ride_labels) then
+										settings.general.cruise_ride = ride_vals[cc.ride_combo[0] + 1] or 0; save_settings()
+									end
+									imgui.Text((fa.CARS or fa.CIRCLE_INFO) .. u8' Поведение в трафике:')
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'Как машина ведёт себя со светофорами и другими авто') end
+									if imgui.Combo('##cruise_set_drive', cc.drive_combo, cc.drive_ImItems, #cc._drive_labels) then
+										settings.general.cruise_drive = drive_vals[cc.drive_combo[0] + 1] or 2; save_settings()
+									end
+									imgui.Separator()
+									if imgui.Checkbox(u8' Если застрял - пробиваться через машины##cruise_set_aggr', cc._aggr_cb) then
+										settings.general.cruise_aggressive = cc._aggr_cb[0]; save_settings()
+									end
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'При застревании переключится на проезд через машины; иначе остановится') end
+									imgui.PopItemWidth()
+									imgui.Separator()
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cruise_set_close', imgui.ImVec2(imgui.GetMiddleButtonX(1), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+								end
+								imgui.PopFont()
+								imgui.EndPopup()
+							end
+							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /frp ' .. fa.GEAR .. '##cc_frp_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
 								change_dpi()
 								if MODULE.FrpSettings and MODULE.FrpSettings.radius_slider then
@@ -12042,7 +13984,7 @@ imgui.OnFrame(
 								if MODULE.PostSettings and MODULE.PostSettings.period_slider then
 									local _off = not MODULE.PostSettings.auto_doklad[0]
 									if _off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)); imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
-									imgui.Checkbox(u8' Включить авто-доклады##post_set_auto', MODULE.PostSettings.auto_doklad)
+									imgui.Checkbox(u8' Включить автоматические доклады##post_set_auto', MODULE.PostSettings.auto_doklad)
 									if _off then imgui.PopStyleColor(2) end
 									if imgui.IsItemHovered() then
 										imgui.SetTooltip(u8('Автоматически отправлять доклад в рацию\nкаждые N минут, пока вы на посту.\n(вы должны начать /' .. get_custom_cmd('post') .. ' чтобы функция работала)'))
@@ -12084,8 +14026,7 @@ imgui.OnFrame(
 								imgui.EndPopup()
 							end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-							imgui.SetNextWindowSize(imgui.ImVec2(340 * settings.ui.dpi, 0), imgui.Cond.Always)
-							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /wanteds ' .. fa.GEAR .. '##cc_wanteds_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /wanteds ' .. fa.GEAR .. '##cc_wanteds_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
 								change_dpi()
 								if MODULE.WantedsSettings and MODULE.WantedsSettings.period_slider then
 									imgui.PushItemWidth(300 * settings.ui.dpi)
@@ -12129,8 +14070,8 @@ imgui.OnFrame(
 								change_dpi()
 								if MODULE.PatroolSettings and MODULE.PatroolSettings.period_slider then
 									local _off = not MODULE.PatroolSettings.auto_doklad[0]
-									if _off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)); imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.6)) end
-									imgui.Checkbox(u8' Включить авто-доклады##patrool_set_auto', MODULE.PatroolSettings.auto_doklad)
+									if _off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)); imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
+									imgui.Checkbox(u8' Включить автоматические доклады##patrool_set_auto', MODULE.PatroolSettings.auto_doklad)
 									if _off then imgui.PopStyleColor(2) end
 									if imgui.IsItemHovered() then
 										imgui.SetTooltip(u8('Автоматически отправлять доклад в рацию\nкаждые N минут, пока вы в патруле.\n(вы должны начать /' .. get_custom_cmd('patrool') .. ' чтобы функция работала)'))
@@ -12161,7 +14102,7 @@ imgui.OnFrame(
 									end
 									imgui.SameLine()
 									if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##patrool_set_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
-										settings.mj.auto_doklad_patrool = MODULE.PatroolSettings.auto_doklad[0]
+										if isMode('army') or isMode('prison') then settings.md.auto_doklad_patrool = MODULE.PatroolSettings.auto_doklad[0] else settings.mj.auto_doklad_patrool = MODULE.PatroolSettings.auto_doklad[0] end
 										settings.mj.patrool_doklad_period = MODULE.PatroolSettings.period_slider[0]
 										MODULE.Patrool.auto_doklad.next_at = nil
 										save_settings()
@@ -12273,15 +14214,15 @@ imgui.OnFrame(
 											if t then
 												t.text = u8:decode(ffi.string(fe.input_text)):gsub('\n', '&')
 												save_module('forensic')
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка «' .. message_color_hex .. (t.name or '') .. ' {ffffff}» сохранена.', message_color)
+												notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Отыгровка «' .. message_color_hex .. (t.name or '') .. ' {ffffff}» сохранена.', message_color)
 											end
 											imgui.CloseCurrentPopup()
 										end
 										imgui.PopFont()
 										imgui.EndPopup()
 									end
-								imgui.EndChild()
 								end
+								imgui.EndChild()
 								imgui.Separator()
 								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##fe_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 								imgui.SameLine()
@@ -12369,8 +14310,8 @@ imgui.OnFrame(
 											end
 											if imgui.IsItemHovered() then imgui.SetTooltip(u8(preview)) end
 										end
-									imgui.EndChild()
 									end
+									imgui.EndChild()
 									imgui.EndGroup()
 									imgui.SameLine()
 									imgui.BeginGroup()
@@ -12455,12 +14396,82 @@ imgui.OnFrame(
 								imgui.PopFont()
 								imgui.EndPopup()
 							end
-						imgui.EndChild()
+							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+							local cam_w = math.min(360 * settings.ui.dpi, sizeX - 40 * settings.ui.dpi)
+							local cam_h = math.min(425 * settings.ui.dpi, sizeY - 70 * settings.ui.dpi)
+							imgui.SetNextWindowSize(imgui.ImVec2(cam_w, cam_h), imgui.Cond.Always)
+							if imgui.BeginPopupModal(fa.CAMERA .. u8' Настройки свободной камеры ' .. fa.CAMERA .. '##cc_cam_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+								change_dpi()
+								local st2 = imgui.GetStyle()
+								local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+								local cam = MODULE.CamHack
+								imgui.CenterText(fa.KEYBOARD .. u8' Клавиши управления:')
+								imgui.PushStyleColor(imgui.Col.Text, gray)
+								imgui.TextWrapped(u8'Клик по клавише - введите новую. Сохраняется сразу.')
+								imgui.PopStyleColor()
+								imgui.Separator()
+								if cam and cam.bind_specs and cam.hotkeys then
+									local footer_h = 1 + st2.ItemSpacing.y + 25 * settings.ui.dpi + st2.WindowPadding.y
+									local list_h = imgui.GetContentRegionAvail().y - footer_h
+									if imgui.BeginChild('##cam_keys_list', imgui.ImVec2(-1, list_h), true) then
+										imgui.Columns(2, '##cam_keys_cols', false)
+										imgui.SetColumnWidth(0, 200 * settings.ui.dpi)
+										for _, spec in ipairs(cam.bind_specs) do
+											local binding = cam.hotkeys[spec.key]
+											if binding then
+												imgui.Text(u8(spec.label))
+												imgui.NextColumn()
+												if binding:ShowHotKey() then
+													cam.keys[spec.key] = binding:GetHotKey()
+													modules.camhack.data.binds[spec.key] = encodeJson(cam.keys[spec.key])
+													save_module('camhack')
+												end
+												imgui.NextColumn()
+											end
+										end
+										imgui.Columns(1)
+									end
+									imgui.EndChild()
+								else
+									imgui.PushStyleColor(imgui.Col.Text, gray)
+									imgui.TextWrapped(u8'Библиотека свободной камеры не загружена. Включите функцию и перезапустите скрипт.')
+									imgui.PopStyleColor()
+								end
+								imgui.Separator()
+								if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cam_set_close', imgui.ImVec2(imgui.GetMiddleButtonX(1), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+								imgui.PopFont()
+								imgui.EndPopup()
+							end
 						end
+						imgui.EndChild()
 						imgui.EndTabItem()
 					end
 					function render_cmds(isManage)
 						local cmd_array = (isManage and modules.commands.data.commands_manage.my or modules.commands.data.commands.my)
+						local function set_char_buf(field, size, text)
+							text = tostring(text or '')
+							if #text > size - 1 then text = text:sub(1, size - 1) end
+							local b = MODULE.Binder[field]
+							if not b then MODULE.Binder[field] = imgui.new.char[size](text)
+							else imgui.StrCopy(b, text) end
+						end
+						local function set_float_buf(field, v)
+							v = tonumber(v) or 2
+							local b = MODULE.Binder[field]
+							if not b then MODULE.Binder[field] = imgui.new.float(v) else b[0] = v end
+						end
+						local function resolve_target(arr)
+							local d = MODULE.Binder.data
+							local idx = tonumber(d.change_index)
+							if idx and arr[idx] then
+								local c = arr[idx]
+								if d.change_is_new or c.cmd == d.change_cmd then return c, idx end
+							end
+							for i, c in ipairs(arr) do
+								if c.cmd == d.change_cmd and c.arg == d.change_arg then return c, i end
+							end
+							return nil
+						end
 						local function render_binder_editor(popup_id)
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							imgui.SetNextWindowSize(imgui.ImVec2(600 * settings.ui.dpi, 425 * settings.ui.dpi), imgui.Cond.FirstUseEver)
@@ -12470,42 +14481,66 @@ imgui.OnFrame(
 								local btn_count = IS_MOBILE and 4 or 5
 								local btn_w = (imgui.GetContentRegionAvail().x - (btn_count - 1) * stb.ItemSpacing.x) / btn_count
 								local btn_h = 25 * settings.ui.dpi
+
 								if imgui.BeginChild('##binder_edit' .. popup_id, imgui.ImVec2(589 * settings.ui.dpi, 361 * settings.ui.dpi), true) then
 									imgui.CenterText(fa.FILE_LINES .. u8' Описание команды:')
 									imgui.PushItemWidth(579 * settings.ui.dpi)
 									imgui.InputText("##binder_desc" .. popup_id, MODULE.Binder.input_description, 256)
+									imgui.PopItemWidth()
 									imgui.Separator()
+
 									imgui.CenterText(fa.TERMINAL .. u8' Команда для использования в чате (без /):')
 									imgui.PushItemWidth(579 * settings.ui.dpi)
 									imgui.InputText("##binder_cmd" .. popup_id, MODULE.Binder.input_cmd, 256)
 									local cmd = ffi.string(MODULE.Binder.input_cmd)
-									if cmd:sub(1,1) == '/' then cmd = cmd:gsub("^/+", ""); imgui.StrCopy(MODULE.Binder.input_cmd, cmd) end
+									if cmd:sub(1, 1) == '/' then cmd = cmd:gsub("^/+", ""); imgui.StrCopy(MODULE.Binder.input_cmd, cmd) end
+									imgui.PopItemWidth()
 									imgui.Separator()
+
 									imgui.CenterText(fa.CODE .. u8' Аргументы которые принимает команда:')
 									local args = {[1] = '{arg}', [2] = '{id}', [3] = '{id} {arg}', [4] = '{id} {number} {arg}'}
 									local selected_args = args[MODULE.Binder.ComboTags[0]]
 									if selected_args then
 										for token in selected_args:gmatch("{[^}]+}") do
-											if imgui.Button(token .. '##binder_tok' .. popup_id, imgui.ImVec2(65 * settings.ui.dpi, 24 * settings.ui.dpi)) then insert_to_cursor(token .. ' ', MODULE.Binder.input_text) end
+											if imgui.Button(token .. '##binder_tok' .. popup_id, imgui.ImVec2(65 * settings.ui.dpi, 24 * settings.ui.dpi)) then
+												insert_to_cursor(token .. ' ', MODULE.Binder.input_text)
+											end
 											imgui.SameLine()
 										end
 									end
 									imgui.PushItemWidth(581 * settings.ui.dpi - imgui.GetCursorPos().x)
 									imgui.Combo(u8'##binder_combo' .. popup_id, MODULE.Binder.ComboTags, MODULE.Binder.ImItems, #MODULE.Binder.item_list)
+									imgui.PopItemWidth()
 									imgui.Separator()
+
 									imgui.CenterText(fa.FILE_WORD .. u8' Текстовый бинд команды:')
 									imgui.InputTextMultiline("##binder_text" .. popup_id, MODULE.Binder.input_text, 8192, imgui.ImVec2(579 * settings.ui.dpi, 173 * settings.ui.dpi), imgui.InputTextFlags.CallbackAlways + imgui.InputTextFlags.CallbackCompletion, TextEditCallback)
 									imgui.EndChild()
 								end
-								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##binder_cancel' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then imgui.CloseCurrentPopup() end
+
+								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##binder_cancel' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then
+									local d = MODULE.Binder.data
+									if d.change_is_new then
+										local idx = tonumber(d.change_index)
+										if idx and cmd_array[idx] and (cmd_array[idx].cmd or '') == '' then
+											table.remove(cmd_array, idx)
+										end
+										d.change_is_new = false
+									end
+									imgui.CloseCurrentPopup()
+								end
 								imgui.SameLine()
 								if imgui.Button(fa.CLOCK .. u8' Задержка##binder_wait' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then imgui.OpenPopup(fa.CLOCK .. u8' Задержка (в секундах) ' .. fa.CLOCK .. '##binder_wait' .. popup_id) end
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 								if imgui.BeginPopupModal(fa.CLOCK .. u8' Задержка (в секундах) ' .. fa.CLOCK .. '##binder_wait' .. popup_id, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 									imgui.PushItemWidth(250 * settings.ui.dpi)
 									imgui.SliderFloat(u8'##binder_waiting' .. popup_id, MODULE.Binder.waiting_slider, 0.3, 10)
+									imgui.PopItemWidth()
 									imgui.Separator()
-									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##binder_wait_cancel' .. popup_id, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then MODULE.Binder.waiting_slider = imgui.new.float(tonumber(MODULE.Binder.data.change_waiting)); imgui.CloseCurrentPopup() end
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##binder_wait_cancel' .. popup_id, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then
+										set_float_buf('waiting_slider', MODULE.Binder.data.change_waiting)
+										imgui.CloseCurrentPopup()
+									end
 									imgui.SameLine()
 									if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##binder_wait_save' .. popup_id, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then imgui.CloseCurrentPopup() end
 									imgui.EndPopup()
@@ -12519,26 +14554,37 @@ imgui.OnFrame(
 										imgui.Text(u8"Тег"); imgui.NextColumn(); imgui.Text(u8"Описание тега"); imgui.NextColumn(); imgui.Text(u8"Результат использования тега"); imgui.NextColumn()
 										imgui.Columns(1); imgui.Separator()
 										imgui.BulletText(u8("Взаимодействие с биндером")); imgui.Separator()
-										imgui.Columns(3, "binder_tags_columns" .. popup_id, true)
-										if imgui.Selectable("{pause}") then insert_to_cursor("{pause}", MODULE.Binder.input_text); imgui.CloseCurrentPopup() end
-										imgui.NextColumn(); imgui.Text(u8('Поставить команду на паузу')); imgui.NextColumn(); imgui.Text(u8('Менюшка паузы команды')); imgui.NextColumn()
-										imgui.Columns(1); imgui.Columns(3, "binder_tags_columns" .. popup_id, true)
-										if imgui.Selectable("{wait(5000)}") then insert_to_cursor("{wait(5000)}", MODULE.Binder.input_text); imgui.CloseCurrentPopup() end
-										imgui.NextColumn(); imgui.Text(u8('Доп.кастомная задержка')); imgui.NextColumn(); imgui.Text(u8('Вместо 5000 любое время в МС')); imgui.NextColumn()
-										imgui.Columns(1)
-										local last_category = nil
-										for _, tag in ipairs(MODULE.Binder.tags) do
-											if tag.category ~= last_category then imgui.Columns(1); imgui.Separator(); imgui.BulletText(u8(tag.category)); imgui.Separator(); imgui.Columns(3, "binder_tags_columns" .. popup_id, true); last_category = tag.category end
-											if imgui.Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", MODULE.Binder.input_text); imgui.CloseCurrentPopup() end
-											imgui.NextColumn(); imgui.Text(u8(tag.description)); imgui.NextColumn()
-											local example = ""
-											if tag.func and not tag.no_preview then
-												local ok, result = pcall(tag.func)
-												if ok and result then example = tostring(result) end
-											end
-											imgui.Text(u8(example)); imgui.NextColumn()
+										local service_tags = {
+											{ tag = '{pause}',       desc = 'Поставить команду на паузу', ex = 'Менюшка паузы команды' },
+											{ tag = '{wait(5000)}',  desc = 'Доп.кастомная задержка',     ex = 'Вместо 5000 любое время в МС' },
+										}
+										for _, st in ipairs(service_tags) do
+											imgui.Columns(3, "binder_tags_columns" .. popup_id, true)
+											if imgui.Selectable(st.tag .. '##binder_svc' .. popup_id) then insert_to_cursor(st.tag, MODULE.Binder.input_text); imgui.CloseCurrentPopup() end
+											imgui.NextColumn(); imgui.Text(u8(st.desc))
+											imgui.NextColumn(); imgui.Text(u8(st.ex))
+											imgui.NextColumn()
+											imgui.Columns(1)
 										end
-										imgui.Columns(1)
+										local last_category = nil
+										local tag_examples = (type(get_binder_tag_examples) == 'function') and get_binder_tag_examples() or nil
+										for _, tag in ipairs(MODULE.Binder.tags) do
+											if binder_tag_visible(tag) then
+												if tag.category ~= last_category then imgui.Columns(1); imgui.Separator(); imgui.BulletText(u8(tag.category)); imgui.Separator(); last_category = tag.category end
+												imgui.Columns(3, "binder_tags_columns" .. popup_id, true)
+												if imgui.Selectable("{" .. tag.key .. "}##binder_tag" .. popup_id) then insert_to_cursor("{" .. tag.key .. "}", MODULE.Binder.input_text); imgui.CloseCurrentPopup() end
+												imgui.NextColumn(); imgui.Text(u8(tag.description)); imgui.NextColumn()
+												local example = ''
+												if tag_examples then
+													example = tag_examples[tag.key] or ''
+												elseif tag.func and not tag.no_preview then
+													local ok, result = pcall(tag.func)
+													if ok and result then example = u8(tostring(result)) end
+												end
+												imgui.Text(example); imgui.NextColumn()
+												imgui.Columns(1)
+											end
+										end
 										imgui.EndChild()
 									end
 									imgui.Separator()
@@ -12547,16 +14593,23 @@ imgui.OnFrame(
 								end
 								if not IS_MOBILE then
 									imgui.SameLine()
-									if imgui.Button(fa.KEYBOARD .. u8' Забиндить##binder_bind' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then
-										if MODULE.Binder.ComboTags[0] == 0 then
-											if hotkey_ok then
-												if hotkey.HotKeyIsEdit ~= nil then hotkey.HotKeyIsEdit = nil end
-												imgui.OpenPopup(fa.KEYBOARD .. u8' Бинд для команды /' .. MODULE.Binder.data.change_cmd .. '##binder_bind' .. popup_id)
-											else
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Данная функция недоступна, у вас отсутствуют файлы библиотеки mimgui_hotkeys!', message_color)
-											end
-										else
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Данная функция доступна только если команда "Без аргументов"', message_color)
+									local bind_disabled = MODULE.Binder.ComboTags[0] ~= 0
+									local bind_tip = u8'Бинд доступен только для команд без аргументов.'
+									if not bind_disabled and not hotkey_ok then
+										bind_disabled = true
+										bind_tip = u8'Данная функция недоступна: отсутствуют файлы библиотеки mimgui_hotkeys'
+									end
+									if bind_disabled then
+										imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+										imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+										imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+										imgui.Button(fa.KEYBOARD .. u8' Забиндить##binder_bind' .. popup_id, imgui.ImVec2(btn_w, btn_h))
+										imgui.PopStyleColor(3)
+										if imgui.IsItemHovered() then imgui.SetTooltip(bind_tip) end
+									else
+										if imgui.Button(fa.KEYBOARD .. u8' Забиндить##binder_bind' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then
+											if hotkey.HotKeyIsEdit ~= nil then hotkey.HotKeyIsEdit = nil end
+											imgui.OpenPopup(fa.KEYBOARD .. u8' Бинд для команды /' .. MODULE.Binder.data.change_cmd .. '##binder_bind' .. popup_id)
 										end
 									end
 									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -12586,13 +14639,8 @@ imgui.OnFrame(
 											imgui.SetCursorPosX((imgui.GetWindowWidth() - btnW) / 2)
 											if hotkeyObject:ShowHotKey() then
 												MODULE.Binder.data.change_bind = encodeJson(hotkeyObject:GetHotKey())
-												local arr = (MODULE.Binder.data.create_command_9_10) and modules.commands.data.commands_manage.my or modules.commands.data.commands.my
-												for _, c2 in ipairs(arr) do
-													if c2.cmd == MODULE.Binder.data.change_cmd and c2.arg == MODULE.Binder.data.change_arg then
-														c2.bind = MODULE.Binder.data.change_bind
-														break
-													end
-												end
+												local target = resolve_target(cmd_array)
+												if target then target.bind = MODULE.Binder.data.change_bind end
 												save_module('commands')
 												temp_cmd.bind = MODULE.Binder.data.change_bind
 												registerCommandHotkey(temp_cmd)
@@ -12605,12 +14653,8 @@ imgui.OnFrame(
 												if imgui.SmallButton(fa.TRASH_CAN .. '##binder_unbind' .. popup_id) then
 													MODULE.Binder.data.change_bind = "[]"
 													removeHotkeyForCommand(MODULE.Binder.data.change_cmd)
-													local arr = (MODULE.Binder.data.create_command_9_10) and modules.commands.data.commands_manage.my or modules.commands.data.commands.my
-													for _, c2 in ipairs(arr) do
-														if c2.cmd == MODULE.Binder.data.change_cmd and c2.arg == MODULE.Binder.data.change_arg then
-															c2.bind = "[]"
-														end
-													end
+													local target = resolve_target(cmd_array)
+													if target then target.bind = "[]" end
 													save_module('commands')
 												end
 												if imgui.IsItemHovered() then imgui.SetTooltip(u8'Снять бинд с команды') end
@@ -12641,52 +14685,64 @@ imgui.OnFrame(
 										elseif has_id or MODULE.Binder.ComboTags[0] == 2 then new_arg = '{id}'
 										elseif has_arg or MODULE.Binder.ComboTags[0] == 1 then new_arg = '{arg}'
 										else new_arg = '' end
-										local new_command = u8:decode(ffi.string(MODULE.Binder.input_cmd))
-										local temp_array = (MODULE.Binder.data.create_command_9_10) and modules.commands.data.commands_manage.my or modules.commands.data.commands.my
-										local found_cmd = nil
-										for _, command2 in ipairs(temp_array) do
-											if command2.cmd == MODULE.Binder.data.change_cmd and command2.arg == MODULE.Binder.data.change_arg and command2.text:gsub('&', '\n') == MODULE.Binder.data.change_text then
-												command2.cmd = new_command
-												command2.arg = new_arg
-												command2.description = u8:decode(ffi.string(MODULE.Binder.input_description))
-												command2.text = u8:decode(ffi.string(MODULE.Binder.input_text)):gsub('\n', '&')
-												command2.bind = MODULE.Binder.data.change_bind
-												command2.waiting = MODULE.Binder.waiting_slider[0]
-												found_cmd = command2
-												save_module('commands')
-												local old_name = MODULE.Binder.data.change_cmd
-												if old_name ~= 'afind' then sampUnregisterChatCommand(old_name) end
-												if new_command ~= old_name and new_command ~= 'afind' then sampUnregisterChatCommand(new_command) end
-												register_command(command2.cmd, command2.arg, command2.text, tonumber(command2.waiting))
-												MODULE.Binder.data.change_cmd = new_command
-												MODULE.Binder.data.change_arg = new_arg
-												MODULE.Binder.data.change_text = text_value
-												if command2.arg == '' then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. ' {ffffff}успешно сохранена!', message_color)
-												elseif command2.arg == '{arg}' then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. ' [аргумент] {ffffff}успешно сохранена!', message_color)
-												elseif command2.arg == '{id}' then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. ' [ID игрока] {ffffff}успешно сохранена!', message_color)
-												elseif command2.arg == '{id} {arg}' then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. ' [ID игрока] [аргумент] {ffffff}успешно сохранена!', message_color)
-												elseif command2.arg == '{id} {number} {arg}' then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. ' [ID игрока] [число] [аргумент] {ffffff}успешно сохранена!', message_color) end
-												break
+
+										local new_command = u8:decode(cmd)
+										local target = resolve_target(cmd_array)
+										if target then
+											local old_name = target.cmd or ''
+											local stored_text = u8:decode(text_value):gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n', '&')
+											local w = tonumber(MODULE.Binder.waiting_slider and MODULE.Binder.waiting_slider[0]) or tonumber(target.waiting) or 2
+											if w < 0.3 then w = 0.3 elseif w > 10 then w = 10 end
+
+											target.cmd = new_command
+											target.arg = new_arg
+											target.description = u8:decode(desc)
+											target.text = stored_text
+											target.bind = MODULE.Binder.data.change_bind or target.bind or "[]"
+											target.waiting = w
+											save_module('commands')
+
+											if old_name ~= '' and old_name ~= 'afind' then pcall(sampUnregisterChatCommand, old_name) end
+											if new_command ~= old_name and new_command ~= 'afind' then pcall(sampUnregisterChatCommand, new_command) end
+											if target.enable ~= false then
+												register_command(target.cmd, target.arg, target.text, w)
 											end
-										end
-										if not IS_MOBILE and hotkey_ok and found_cmd then
-											local old_cmd = MODULE.Binder.data.change_cmd
-											if old_cmd ~= new_command then
-												local oldHk = hotkeys[old_cmd .. "HotKey"]
-												if oldHk then
-													pcall(function() oldHk:UnRegister() end)
-													hotkeys[old_cmd .. "HotKey"] = nil
+
+											local d = MODULE.Binder.data
+											d.change_cmd = new_command
+											d.change_arg = new_arg
+											d.change_waiting = w
+											d.change_text = stored_text:gsub('&', '\n')
+											d.change_is_new = false
+
+											if not IS_MOBILE and hotkey_ok then
+												if old_name ~= '' and old_name ~= new_command then
+													local oldHk = hotkeys[old_name .. "HotKey"]
+													if oldHk then
+														pcall(function() oldHk:UnRegister() end)
+														hotkeys[old_name .. "HotKey"] = nil
+													end
 												end
+												createHotkeyForCommand(target)
 											end
-											createHotkeyForCommand(found_cmd)
+
+											local sig = ''
+											if new_arg == '{arg}' then sig = ' [аргумент]'
+											elseif new_arg == '{id}' then sig = ' [ID игрока]'
+											elseif new_arg == '{id} {arg}' then sig = ' [ID игрока] [аргумент]'
+											elseif new_arg == '{id} {number} {arg}' then sig = ' [ID игрока] [число] [аргумент]' end
+											notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. sig .. ' {ffffff}сохранена.', message_color)
+											imgui.CloseCurrentPopup()
+										else
+											net_toast('Редактируемая команда не найдена. Закройте окно и откройте её заново.', { tone = 'err', title = 'Команды', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 										end
-										imgui.CloseCurrentPopup()
 									end
 								end
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 								if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Ошибка сохранения команды ' .. fa.TRIANGLE_EXCLAMATION .. '##binder_err' .. popup_id, nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar) then
-									if ffi.string(MODULE.Binder.input_cmd):find('%W') then imgui.BulletText(u8" В команде можно использовать только англ.буквы и цифры!")
-									elseif ffi.string(MODULE.Binder.input_cmd) == '' then imgui.BulletText(u8" Текстовый бинд команды не может быть пустой!") end
+									local c = ffi.string(MODULE.Binder.input_cmd)
+									if c:find('[^%w_]') then imgui.BulletText(u8" В команде можно использовать только англ.буквы, цифры и _")
+									elseif c == '' then imgui.BulletText(u8" Название команды не может быть пустым!") end
 									if ffi.string(MODULE.Binder.input_description) == '' then imgui.BulletText(u8" Описание команды не может быть пустое!") end
 									if ffi.string(MODULE.Binder.input_text) == '' then imgui.BulletText(u8" Бинд команды не может быть пустой!") end
 									imgui.Separator()
@@ -12697,6 +14753,7 @@ imgui.OnFrame(
 								imgui.EndPopup()
 							end
 						end
+
 						imgui.PushItemWidth(-1)
 						imgui.InputTextWithHint('##cmd_search_rp', u8'Поиск команд...', MODULE.Main.cmd_search, 128)
 						imgui.PopItemWidth()
@@ -12714,27 +14771,188 @@ imgui.OnFrame(
 							imgui.SetColumnWidth(-1, 150 * settings.ui.dpi)
 							imgui.Columns(1)
 							imgui.Separator()
-							if isManage then
-								imgui.Columns(3)
-								imgui.CenterColumnText(u8"/spcar"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Заспавнить транспорт организации"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Недоступно"); imgui.Columns(1); imgui.Separator()
-								imgui.Columns(3)
-								imgui.CenterColumnText(u8"/fcleaner"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Уволить неактивных членов организации"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Недоступно"); imgui.Columns(1); imgui.Separator()
-							else
-								imgui.Columns(3)
-								imgui.CenterColumnText(u8"/stop"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Остановить отыгровку любой RP команды"); imgui.NextColumn()
-								imgui.CenterColumnText(u8"Недоступно"); imgui.Columns(1); imgui.Separator()
-								imgui.Columns(3)
-							end
-							local cmd_query_raw = u8:decode(ffi.string(MODULE.Main.cmd_search))
 
+							if isManage then
+								settings.lead = settings.lead or {}
+								local lead = settings.lead
+								local gray_col = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+
+								local function lead_row(id, label, desc, enabled, on_toggle, on_edit, show_delete, on_rename)
+									imgui.Columns(3)
+									if not enabled then imgui.PushStyleColor(imgui.Col.Text, gray_col) end
+									imgui.CenterColumnText(u8(label))
+									if not enabled then imgui.PopStyleColor() end
+									imgui.NextColumn()
+									if not enabled then imgui.PushStyleColor(imgui.Col.Text, gray_col) end
+									imgui.CenterColumnText(u8(desc))
+									if not enabled then imgui.PopStyleColor() end
+									imgui.NextColumn()
+									imgui.Text('  ')
+									imgui.SameLine()
+									if imgui.SmallButton((enabled and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##lead_toggle_' .. id) then on_toggle() end
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8(enabled and 'Отключить команду' or 'Включить команду')) end
+									if on_edit then
+										imgui.SameLine()
+										if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##lead_edit_' .. id) then on_edit() end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Редактировать текст отыгровки')) end
+									end
+									if on_rename then
+										imgui.SameLine()
+										if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##lead_rename_' .. id) then on_rename() end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Переименовать команду')) end
+									end
+									if show_delete then
+										imgui.SameLine()
+										imgui.PushStyleColor(imgui.Col.Text, gray_col)
+										imgui.SmallButton(fa.TRASH_CAN .. '##lead_del_' .. id)
+										imgui.PopStyleColor()
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Эта команда не может быть удалена')) end
+									end
+									imgui.Columns(1)
+									imgui.Separator()
+								end
+
+								local function open_lead_editor(kind)
+									MODULE.LeadEditor = MODULE.LeadEditor or {}
+									local text = kind == 'spcar' and tostring(lead.spcar_text or '') or tostring(lead.fcleaner_reason or '')
+									local size = kind == 'spcar' and 8192 or 1024
+									MODULE.LeadEditor[kind] = imgui.new.char[size](u8(text:gsub('&', '\n')))
+									imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование отыгровки ' .. fa.PEN_TO_SQUARE .. '##lead_editor_' .. kind)
+								end
+
+								local function lead_item(key) return get_custom_cmd_data(key) end
+								local function lead_on(key)
+									local it = lead_item(key)
+									return it ~= nil and it.enable == true
+								end
+								local function lead_name(key)
+									local it = lead_item(key)
+									return (it and it.cmd) or key
+								end
+								local function lead_toggle(key)
+									local it = lead_item(key)
+									if not it then return end
+									it.enable = not it.enable
+									save_module('custom_commands', true)
+									sync_lead_commands()
+								end
+
+								local function open_premium_rename()
+									MODULE.LeadEditor = MODULE.LeadEditor or {}
+									MODULE.LeadEditor.premium_cmd = imgui.new.char[64](u8(lead_name('premium')))
+									imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Переименование команды ' .. fa.PEN_TO_SQUARE .. '##lead_rename_premium')
+								end
+
+								lead_row('spcar', '/' .. lead_name('spcar'), 'Заспавнить транспорт организации', lead_on('spcar'),
+									function() lead_toggle('spcar') end, function() open_lead_editor('spcar') end, true, nil)
+
+								lead_row('fcleaner', '/' .. lead_name('fcleaner') .. ' [кол-во дней]', 'Уволить неактивных членов организации', lead_on('fcleaner'),
+									function() lead_toggle('fcleaner') end, function() open_lead_editor('fcleaner') end, true, nil)
+
+								lead_row('premium', '/' .. lead_name('premium'), 'Выдача премий сотрудникам', lead_on('premium'),
+									function() lead_toggle('premium') end, nil, true, function() open_premium_rename() end)
+							else
+								local gray_col = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+								local function disabled_btn(icon, id, tip)
+									imgui.PushStyleColor(imgui.Col.Text, gray_col)
+									imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+									imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+									imgui.SmallButton(icon .. id)
+									imgui.PopStyleColor(3)
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8(tip)) end
+								end
+								local stop_on = true
+								for _, it in ipairs(modules.custom_commands.data) do
+									if it.key == 'stop' then stop_on = it.enable ~= false break end
+								end
+								if cmd_matches_search('stop', 'Остановить отыгровку любой RP команды') then
+									imgui.Columns(3)
+									imgui.CenterColumnText(u8"/stop"); imgui.NextColumn()
+									imgui.CenterColumnText(u8"Остановить отыгровку любой RP команды"); imgui.NextColumn()
+									imgui.Text('  ')
+									imgui.SameLine()
+									disabled_btn(stop_on and fa.TOGGLE_ON or fa.TOGGLE_OFF, '##stop_dis_toggle', 'Команда /stop не может быть изменена')
+									imgui.SameLine()
+									disabled_btn(fa.PEN_TO_SQUARE, '##stop_dis_edit', 'Команда /stop не может быть изменена')
+									imgui.SameLine()
+									disabled_btn(fa.TRASH_CAN, '##stop_dis_del', 'Команда /stop не может быть удалена')
+									imgui.Columns(1); imgui.Separator()
+								end
+							end
+
+							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+							if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование отыгровки ' .. fa.PEN_TO_SQUARE .. '##lead_editor_spcar', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+								change_dpi()
+								imgui.CenterText(u8'Текст отыгровки /spcar (Задержка {wait(мс)}, вызов меню {lmenu_spcar}):')
+								MODULE.LeadEditor = MODULE.LeadEditor or {}
+								if not MODULE.LeadEditor.spcar then MODULE.LeadEditor.spcar = imgui.new.char[8192](u8(tostring((settings.lead or {}).spcar_text or ''):gsub('&', '\n'))) end
+								imgui.InputTextMultiline('##lead_spcar_text', MODULE.LeadEditor.spcar, 8192, imgui.ImVec2(570 * settings.ui.dpi, 170 * settings.ui.dpi))
+								imgui.Separator()
+								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##lead_spcar_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+								imgui.SameLine()
+								if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##lead_spcar_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
+									settings.lead = settings.lead or {}
+									settings.lead.spcar_text = u8:decode(ffi.string(MODULE.LeadEditor.spcar)):gsub('\r\n', '\n'):gsub('\n', '&')
+									save_settings(); imgui.CloseCurrentPopup()
+								end
+								imgui.PopFont()
+								imgui.EndPopup()
+							end
+							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+							if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование отыгровки ' .. fa.PEN_TO_SQUARE .. '##lead_editor_fcleaner', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+								change_dpi()
+								imgui.CenterText(u8'Причина увольнения для /fcleaner (используйте {number} для числа дней):')
+								MODULE.LeadEditor = MODULE.LeadEditor or {}
+								if not MODULE.LeadEditor.fcleaner then MODULE.LeadEditor.fcleaner = imgui.new.char[1024](u8(tostring((settings.lead or {}).fcleaner_reason or ''):gsub('&', '\n'))) end
+								imgui.InputTextMultiline('##lead_fcleaner_text', MODULE.LeadEditor.fcleaner, 1024, imgui.ImVec2(570 * settings.ui.dpi, 80 * settings.ui.dpi))
+								imgui.Separator()
+								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##lead_fcleaner_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+								imgui.SameLine()
+								if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##lead_fcleaner_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
+									settings.lead = settings.lead or {}
+									settings.lead.fcleaner_reason = u8:decode(ffi.string(MODULE.LeadEditor.fcleaner)):gsub('\r\n', '\n'):gsub('\n', '&')
+									save_settings(); imgui.CloseCurrentPopup()
+								end
+								imgui.PopFont()
+								imgui.EndPopup()
+							end
+							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+							if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Переименование команды ' .. fa.PEN_TO_SQUARE .. '##lead_rename_premium', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+								change_dpi()
+								MODULE.LeadEditor = MODULE.LeadEditor or {}
+								local prem = get_custom_cmd_data('premium')
+								local prem_name = (prem and prem.cmd) or 'premium'
+								imgui.CenterText(u8('Новое имя для команды /' .. prem_name .. ':'))
+								if not MODULE.LeadEditor.premium_cmd then MODULE.LeadEditor.premium_cmd = imgui.new.char[64](u8(prem_name)) end
+								imgui.PushItemWidth(570 * settings.ui.dpi)
+								imgui.InputText('##lead_premium_cmd', MODULE.LeadEditor.premium_cmd, 64)
+								imgui.PopItemWidth()
+								imgui.Separator()
+								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##lead_premium_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+								imgui.SameLine()
+								if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##lead_premium_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
+									local new_name = u8:decode(ffi.string(MODULE.LeadEditor.premium_cmd)):gsub('^%s+', ''):gsub('%s+$', '')
+									local it = get_custom_cmd_data('premium')
+									if not new_name:match('^[%w_]+$') then
+										net_toast('В имени команды допустимы только латинские буквы, цифры и _', { tone = 'warn', title = 'Команды', icon = 'TERMINAL', sound = true })
+									elseif not it then
+										net_toast('Команда /premium не найдена в списке кастомных команд.', { tone = 'err', title = 'Команды', icon = 'TERMINAL', sound = true })
+									else
+										local old = it.cmd or 'premium'
+										if old ~= new_name then pcall(sampUnregisterChatCommand, old) end
+										it.cmd = new_name
+										save_module('custom_commands', true)
+										sync_lead_commands()
+										imgui.CloseCurrentPopup()
+									end
+								end
+								imgui.PopFont()
+								imgui.EndPopup()
+							end
+
+							local cmd_query_raw = u8:decode(ffi.string(MODULE.Main.cmd_search))
 							for index, command in ipairs(cmd_array) do
-								local show_cmd = cmd_matches_search(command.cmd, command.description)
-								if show_cmd then
+								if cmd_matches_search(command.cmd, command.description) then
 									imgui.Columns(3)
 									local cmd_text = '/' .. (command.cmd or '')
 									if command.enable then
@@ -12756,7 +14974,7 @@ imgui.OnFrame(
 									imgui.NextColumn()
 									imgui.Text('  ')
 									imgui.SameLine()
-									if imgui.SmallButton((command.enable and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##' .. index) then
+									if imgui.SmallButton((command.enable and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##cc_toggle_' .. index) then
 										command.enable = not command.enable
 										save_module('commands')
 										if command.enable then
@@ -12769,39 +14987,43 @@ imgui.OnFrame(
 									end
 									if imgui.IsItemHovered() then imgui.SetTooltip(u8((command.enable and "Отключение команды /" or "Включение команды /") .. (command.cmd or ''))) end
 									imgui.SameLine()
-									if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##' .. index) then
+									if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##cc_edit_' .. index) then
 										if command.arg == '' then MODULE.Binder.ComboTags[0] = 0
 										elseif command.arg == '{arg}' then MODULE.Binder.ComboTags[0] = 1
 										elseif command.arg == '{id}' then MODULE.Binder.ComboTags[0] = 2
 										elseif command.arg == '{id} {arg}' then MODULE.Binder.ComboTags[0] = 3
-										elseif command.arg == '{id} {number} {arg}' then MODULE.Binder.ComboTags[0] = 4 end
+										elseif command.arg == '{id} {number} {arg}' then MODULE.Binder.ComboTags[0] = 4
+										else MODULE.Binder.ComboTags[0] = 0 end
+										local prepared = tostring(command.text or ''):gsub('&', '\n')
 										MODULE.Binder.data = {
-											change_waiting = command.waiting, change_cmd = command.cmd,
-											change_text = command.text:gsub('&', '\n'), change_arg = command.arg,
+											change_index = index, change_is_new = false,
+											change_waiting = tonumber(command.waiting) or 2, change_cmd = command.cmd,
+											change_text = prepared, change_arg = command.arg,
 											change_bind = command.bind or "{}", create_command_9_10 = isManage
 										}
-										MODULE.Binder.input_description = imgui.new.char[256](su8(command.description or ''))
-										MODULE.Binder.input_cmd = imgui.new.char[256](su8(command.cmd or ''))
-										MODULE.Binder.input_text = imgui.new.char[8192](su8(MODULE.Binder.data.change_text))
-										MODULE.Binder.waiting_slider = imgui.new.float(tonumber(command.waiting))
+										set_char_buf('input_description', 256, su8(command.description or ''))
+										set_char_buf('input_cmd', 256, su8(command.cmd or ''))
+										set_char_buf('input_text', 8192, su8(prepared))
+										set_float_buf('waiting_slider', command.waiting)
 										imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование команды ' .. fa.PEN_TO_SQUARE .. '##binder_edit_popup_' .. index)
 									end
 									if imgui.IsItemHovered() then imgui.SetTooltip(u8("Изменение команды /") .. (command.cmd or '')) end
 									render_binder_editor('##binder_edit_popup_' .. index)
 									imgui.SameLine()
-									if imgui.SmallButton(fa.TRASH_CAN .. '##' .. index) then
-										imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##' .. index)
+									if imgui.SmallButton(fa.TRASH_CAN .. '##cc_del_' .. index) then
+										imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##cc_del_warn_' .. index)
 									end
 									if imgui.IsItemHovered() then imgui.SetTooltip(u8("Удаление команды /") .. (command.cmd or '')) end
 									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-									if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##' .. index, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+									if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ' .. fa.TRIANGLE_EXCLAMATION .. '##cc_del_warn_' .. index, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 										change_dpi()
 										imgui.CenterText(u8'Вы действительно хотите удалить команду /' .. su8(command.cmd or '') .. '?')
 										imgui.Separator()
 										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##delete_cmd' .. index, imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 										imgui.SameLine()
 										if imgui.Button(fa.TRASH_CAN .. u8' Удалить##delete_cmd' .. index, imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then
-											sampUnregisterChatCommand(command.cmd)
+											pcall(sampUnregisterChatCommand, command.cmd)
+											removeHotkeyForCommand(command.cmd)
 											table.remove(cmd_array, index)
 											save_module('commands')
 											imgui.CloseCurrentPopup()
@@ -12816,18 +15038,18 @@ imgui.OnFrame(
 							imgui.EndChild()
 						end
 						if imgui.Button(fa.CIRCLE_PLUS .. u8' Создать новую команду##new_cmd' .. (isManage and 1 or 2), imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then
-							local new_cmd = {cmd = '', description = '', text = '', arg = '', enable = true, waiting = '2', bind = "{}"}
+							local new_cmd = {cmd = '', description = '', text = '', arg = '', enable = true, waiting = 2, bind = "{}"}
 							table.insert(cmd_array, new_cmd)
 							MODULE.Binder.data = {
-								change_waiting = new_cmd.waiting, change_cmd = new_cmd.cmd,
-								change_text = new_cmd.text, change_arg = new_cmd.arg,
-								change_bind = new_cmd.bind, create_command_9_10 = isManage
+								change_index = #cmd_array, change_is_new = true,
+								change_waiting = 2, change_cmd = '', change_text = '', change_arg = '',
+								change_bind = "{}", create_command_9_10 = isManage
 							}
 							MODULE.Binder.ComboTags[0] = 0
-							MODULE.Binder.input_description = imgui.new.char[256]("")
-							MODULE.Binder.input_cmd = imgui.new.char[256]("")
-							MODULE.Binder.input_text = imgui.new.char[8192]("")
-							MODULE.Binder.waiting_slider = imgui.new.float(1.5)
+							set_char_buf('input_description', 256, '')
+							set_char_buf('input_cmd', 256, '')
+							set_char_buf('input_text', 8192, '')
+							set_float_buf('waiting_slider', 1.5)
 							imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование команды ' .. fa.PEN_TO_SQUARE .. '##binder_create_popup')
 						end
 						render_binder_editor('##binder_create_popup')
@@ -12864,33 +15086,89 @@ imgui.OnFrame(
 						imgui.EndTabItem()
 					end
 					if imgui.BeginTabItem(fa.COMPASS .. u8' Фаст Меню ') then
-						function render_fastmenu(name, use, text, text2)
+						local PIE_MAX_DEPTH = 3
+						local function fm_warn(text, is_err)
+							local N = MODULE.Notify
+							if type(N) == 'table' then
+								if is_err and type(N.err) == 'function' then N.err(text, 8) return end
+								if type(N.warn) == 'function' then N.warn(text, 8) return end
+							end
+							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}' .. text, message_color)
+						end
+						local function pie_add(kind)
+							local pe = MODULE.PieMenu.editor
+							local items = pe.current
+							if #items >= 8 then
+								fm_warn('Лимит 8 элементов в одном меню. Используйте подменю.')
+								return false
+							end
+							if kind == 'sub' and #pe.history >= PIE_MAX_DEPTH then
+								fm_warn('Достигнут предел вложенности: ' .. PIE_MAX_DEPTH .. ' уровня подменю.')
+								return false
+							end
+							local n = #items + 1
+							if kind == 'sub' then
+								items[#items + 1] = { name = 'SubMenu ' .. n, icon = '', next = {} }
+							else
+								items[#items + 1] = { name = 'Item ' .. n, icon = '', action = 'Item ' .. n }
+							end
+							save_module('piemenu')
+							return true
+						end
+						function render_fastmenu(name, use, hotkey_key, text, text2)
 							if imgui.BeginChild('##fastmenu'..name, imgui.ImVec2(193.3 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
+								local st = imgui.GetStyle()
+								local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
 								imgui.CenterText(u8(name))
 								imgui.Separator()
 								imgui.CenterText(u8("Использование:"))
 								local rank_number = (modules.player and modules.player.data) and (modules.player.data.fraction_rank_number or 0) or 0
 								local is_leader_locked = (name == 'Leader FastMenu' and rank_number < 9)
 								
-								if is_leader_locked then
-									imgui.CenterText(u8"Вам недоступно, вы не 9/10")
+								if IS_MOBILE then
+									imgui.CenterText(fa.COMPUTER_MOUSE .. u8' Кнопочки')
 								else
-									imgui.CenterText(use)
+									imgui.CenterText(u8(use))
+									imgui.PushStyleColor(imgui.Col.Text, gray)
+									imgui.CenterText(u8'или')
+									imgui.PopStyleColor()
+									local mouse_txt = fa.COMPUTER_MOUSE .. u8' ПКМ + '
+									local mouse_w = imgui.CalcTextSize(mouse_txt).x
+									local key_w = imgui.CalcTextSize(hotkey_key).x + 2 * st.FramePadding.x
+									local total = mouse_w + st.ItemSpacing.x + key_w
+									local x0 = imgui.GetCursorPosX()
+									local cw = imgui.GetContentRegionAvail().x
+									local start_x = x0 + (cw - total) * 0.5
+									if start_x < x0 then start_x = x0 end
+									imgui.SetCursorPosX(start_x)
+									imgui.Text(mouse_txt)
+									imgui.SameLine()
+									imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+									imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+									imgui.SmallButton(hotkey_key .. '##fm_key_' .. name)
+									imgui.PopStyleColor(2)
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'Горячая клавиша вызова меню') end
 								end
-								imgui.SetCursorPosY(120 * settings.ui.dpi)
+								imgui.SetCursorPosY(140 * settings.ui.dpi)
 								imgui.CenterText(fa.CIRCLE_INFO .. u8(" Описание:"))
 								imgui.CenterText(u8(text))
-								imgui.SetCursorPosY(210 * settings.ui.dpi)
+								imgui.SetCursorPosY(225 * settings.ui.dpi)
 								imgui.CenterText(fa.TAG .. u8(" Требуется аргумент:"))
 								imgui.CenterText(u8(text2))
 								imgui.SetCursorPosY(308 * settings.ui.dpi)
 								
-								if imgui.Button(fa.GEAR .. u8(' Настроить команды меню ') .. "##" .. name) then
-									if is_leader_locked then
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Данное лидерское фастменю доступно только для 9 или 10 ранга!', message_color)
-									else
-										imgui.OpenPopup(fa.COMPASS .. u8' Настройка команд в ' .. u8(name) .. ' ' .. fa.COMPASS .. "##" .. name)
-									end
+								if is_leader_locked then
+									imgui.PushStyleColor(imgui.Col.Button, gray)
+									imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+									imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+									imgui.PushStyleColor(imgui.Col.Text, gray)
+								end
+								if imgui.Button(fa.GEAR .. u8(' Настроить команды меню ') .. "##" .. name, imgui.ImVec2(-1, 25 * settings.ui.dpi)) and not is_leader_locked then
+									imgui.OpenPopup(fa.COMPASS .. u8' Настройка команд в ' .. u8(name) .. ' ' .. fa.COMPASS .. "##" .. name)
+								end
+								if is_leader_locked then
+									imgui.PopStyleColor(4)
+									if imgui.IsItemHovered() then imgui.SetTooltip(u8'Доступно только для 9 или 10 ранга') end
 								end
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 								if imgui.BeginPopupModal(fa.COMPASS .. u8' Настройка команд в ' .. u8(name) .. ' ' .. fa.COMPASS .. "##" .. name, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
@@ -12988,9 +15266,9 @@ imgui.OnFrame(
 								imgui.EndChild()
 							end
 						end
-						render_fastmenu('FastMenu', u8'/hm ID или ' .. fa.KEYBOARD .. (IS_MOBILE and u8' Кнопочки' or u8' Hotkeys'), 'Быстрые RP команды', '{id}')
+						render_fastmenu('FastMenu', '/hm ID', 'E', 'Быстрые RP команды', '{id}')
 						imgui.SameLine()
-						render_fastmenu('Leader FastMenu', u8'/lm ID' .. (IS_MOBILE and '' or (u8' или ' .. fa.KEYBOARD .. u8' Hotkeys')), 'Быстрые RP команды 9-10', '{id}')
+						render_fastmenu('Leader FastMenu', '/lm ID', 'G', 'Быстрые RP команды 9-10', '{id}')
 						imgui.SameLine()
 						if imgui.BeginChild('##piemenu_editor', imgui.ImVec2(193.3 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
 							imgui.CenterText(u8("PieMenu"))
@@ -13006,25 +15284,25 @@ imgui.OnFrame(
 										MODULE.PieMenu.Window[0] = settings.general.piemenu
 										save_settings()
 									else
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У вас отсутствует библиотека PieMenu, невозможно включить/настроить круговое меню!', message_color)
+										fm_warn('Библиотека PieMenu не загружена: включить и настроить круговое меню нельзя.', true)
 									end
 								end
 							end
-							imgui.SetCursorPosY(120 * settings.ui.dpi)
+							imgui.SetCursorPosY(140 * settings.ui.dpi)
 							imgui.CenterText(fa.CIRCLE_INFO .. u8(" Описание:"))
 							imgui.CenterText(u8('Быстрый вызов команд'))
-							imgui.SetCursorPosY(210 * settings.ui.dpi)
+							imgui.SetCursorPosY(225 * settings.ui.dpi)
 							imgui.CenterText(fa.TAG .. u8(" Требуется аргумент:"))
 							imgui.CenterText(u8('Без аргумента'))
 							imgui.SetCursorPosY(308 * settings.ui.dpi)
-							if imgui.Button(fa.GEAR .. u8(' Настроить круговое меню ')) then
+							if imgui.Button(fa.GEAR .. u8(' Настроить круговое меню '), imgui.ImVec2(-1, 25 * settings.ui.dpi)) then
 								if pie_ok then
 									MODULE.PieMenu.editor.current = modules.piemenu.data
 									MODULE.PieMenu.editor.history = {}
 									MODULE.PieMenu.editor.title = ''
 									imgui.OpenPopup(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS)
 								else
-									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У вас отсутствует библиотека PieMenu, невозможно включить/настроить круговое меню!', message_color)
+									fm_warn('Библиотека PieMenu не загружена: включить и настроить круговое меню нельзя.', true)
 								end
 							end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -13040,7 +15318,7 @@ imgui.OnFrame(
 										imgui.CenterText(fa.COMPASS .. u8' Корневое меню')
 									end
 									imgui.SameLine()
-									imgui.TextDisabled(u8('(' .. #items .. '/8)'))
+									imgui.TextDisabled(u8('(' .. #items .. '/8 · ур. ' .. #MODULE.PieMenu.editor.history .. '/' .. PIE_MAX_DEPTH .. ')'))
 									imgui.Separator()
 									if #items == 0 then
 										imgui.NewLine()
@@ -13059,29 +15337,38 @@ imgui.OnFrame(
 										local bw_up = imgui.CalcTextSize(fa.ANGLE_UP).x + 2 * st.FramePadding.x
 										local bw_down = imgui.CalcTextSize(fa.ANGLE_DOWN).x + 2 * st.FramePadding.x
 										local bw_del = imgui.CalcTextSize(fa.TRASH_CAN).x + 2 * st.FramePadding.x
-										local btn_count = 4 + (is_sub and 1 or 0)
-										local total = bw_edit + bw_del + bw_up + bw_down
-										if is_sub then total = total + bw_open end
-										total = total + (btn_count - 1) * st.ItemSpacing.x
+										local btn_count = 5
+										local total = bw_edit + bw_open + bw_del + bw_up + bw_down + (btn_count - 1) * st.ItemSpacing.x
 										local max_x = imgui.GetContentRegionMax().x
 										imgui.SetCursorPosX(math.max(imgui.GetCursorPosX(), max_x - total))
 										if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##edit_' .. i) then
 											MODULE.PieMenu.editor.item = item
-											if not MODULE.PieMenu.editor.action then MODULE.PieMenu.editor.action = imgui.new.char[256]() end
+											local pe = MODULE.PieMenu.editor
+											if not pe.name or ffi.sizeof(pe.name) < 64 then pe.name = imgui.new.char[64]() end
+											if not pe.action or ffi.sizeof(pe.action) < 1024 then
+												local old = pe.action and (ffi.string(pe.action, ffi.sizeof(pe.action)):match('^[^%z]*') or '') or ''
+												pe.action = imgui.new.char[1024](old)
+											end
 											imgui.StrCopy(MODULE.PieMenu.editor.name, su8(item.name or ''))
 											imgui.StrCopy(MODULE.PieMenu.editor.action, su8(item.action or ''))
 											MODULE.PieMenu.editor.icon = item.icon or ''
 											imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE .. '##edit_item')
 										end
 										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Редактировать') end
+										imgui.SameLine()
 										if is_sub then
-											imgui.SameLine()
 											if imgui.SmallButton(fa.GEAR .. '##open_' .. i) then
 												table.insert(MODULE.PieMenu.editor.history, {title = MODULE.PieMenu.editor.title, items = items})
 												MODULE.PieMenu.editor.current = item.next
 												MODULE.PieMenu.editor.title = item
 											end
 											if imgui.IsItemHovered() then imgui.SetTooltip(u8'Открыть подменю') end
+										else
+											imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.4, 0.4, 0.4, 0.5))
+											imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.0, 0.0, 0.0, 0.0))
+											imgui.SmallButton(fa.GEAR .. '##open_' .. i)
+											imgui.PopStyleColor(2)
+											if imgui.IsItemHovered() then imgui.SetTooltip(u8'У этого пункта нет подменю') end
 										end
 										imgui.SameLine()
 										if imgui.SmallButton(fa.TRASH_CAN .. '##del' .. i) then
@@ -13133,48 +15420,65 @@ imgui.OnFrame(
 										imgui.Separator()
 									end
 									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-									if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE .. '##edit_item', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+									if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE .. '##edit_item', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
 										change_dpi()
+										local pe = MODULE.PieMenu.editor
+										local ed_w = 400 * settings.ui.dpi
+										local function pie_buf(b, n)
+											if not b then return '' end
+											return (ffi.string(b, n):match('^[^%z]*') or '')
+										end
 										imgui.CenterText(fa.SIGNATURE .. u8' Название:')
-										imgui.PushItemWidth(205 * settings.ui.dpi)
-										imgui.InputTextWithHint(u8'##name', u8'Лучше EN для меньшего размера', MODULE.PieMenu.editor.name, 64)
+										imgui.PushItemWidth(ed_w)
+										imgui.InputTextWithHint(u8'##name', u8'Лучше EN для меньшего размера', pe.name, 64)
+										imgui.PopItemWidth()
 										imgui.Separator()
-										if not MODULE.PieMenu.editor.item.next then
+										if not pe.item.next then
 											imgui.CenterText(fa.CIRCLE_PLAY .. u8' Действие (в чат):')
-											imgui.PushItemWidth(205 * settings.ui.dpi)
-											imgui.InputTextWithHint(u8'##action', u8'Любой текст/команда для чата', MODULE.PieMenu.editor.action, 256)
+											local act_raw = pie_buf(pe.action, 1024)
+											local ln = 0
+											for one in act_raw:gmatch('[^\r\n]+') do
+												if one:gsub('^%s+', ''):gsub('%s+$', '') ~= '' then ln = ln + 1 end
+											end
+											imgui.InputTextMultiline('##action', pe.action, 1024, imgui.ImVec2(ed_w, 120 * settings.ui.dpi))
 										else
 											imgui.CenterText(fa.CIRCLE_PLAY .. u8' Действие:')
 											imgui.CenterText(u8'Открывает пункты внутри себя')
 										end
 										imgui.Separator()
 										imgui.CenterText(fa.IMAGE .. u8' Иконка в интерфейсе:')
-										if MODULE.PieMenu.editor.icon ~= '' then
+										if pe.icon ~= '' then
 											imgui.SameLine()
-											imgui.Text(fa[MODULE.PieMenu.editor.icon] or '')
+											imgui.Text(fa[pe.icon] or '')
 										end
-										if imgui.Button(fa.HAND_POINT_RIGHT .. u8' Выбрать иконку из списка ' .. fa.HAND_POINT_LEFT) then
-											MODULE.PieMenu.editor.open_icon_selector = true
+										if imgui.Button(fa.HAND_POINT_RIGHT .. u8' Выбрать иконку из списка ' .. fa.HAND_POINT_LEFT, imgui.ImVec2(ed_w, 25 * settings.ui.dpi)) then
+											pe.open_icon_selector = true
 										end
 										imgui.Separator()
-										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##pie_editor', imgui.ImVec2(100 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+										local ed_bw = (ed_w - imgui.GetStyle().ItemSpacing.x) / 2
+										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##pie_editor', imgui.ImVec2(ed_bw, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 										imgui.SameLine()
-										if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##pie_editor', imgui.ImVec2(100 * settings.ui.dpi, 25 * settings.ui.dpi)) then
-											MODULE.PieMenu.editor.item.name = u8:decode(ffi.string(MODULE.PieMenu.editor.name))
-											MODULE.PieMenu.editor.item.icon = MODULE.PieMenu.editor.icon
-											if not MODULE.PieMenu.editor.item.next then
-												MODULE.PieMenu.editor.item.action = u8:decode(ffi.string(MODULE.PieMenu.editor.action))
+										if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##pie_editor', imgui.ImVec2(ed_bw, 25 * settings.ui.dpi)) then
+											pe.item.name = (u8:decode(pie_buf(pe.name, 64)) or ''):gsub('^%s+', ''):gsub('%s+$', '')
+											pe.item.icon = pe.icon
+											if not pe.item.next then
+												local txt = (u8:decode(pie_buf(pe.action, 1024)) or ''):gsub('\r\n', '\n'):gsub('\r', '\n')
+												local keep = {}
+												for one in txt:gmatch('[^\n]+') do
+													one = one:gsub('^%s+', ''):gsub('%s+$', '')
+													if one ~= '' then keep[#keep + 1] = one end
+												end
+												pe.item.action = table.concat(keep, '\n')
 											end
 											save_module('piemenu')
 											imgui.CloseCurrentPopup()
 										end
 										imgui.PopFont()
 										imgui.EndPopup()
-									end
-									
+									end									
 									if MODULE.PieMenu.editor.reopen_edit then
 										MODULE.PieMenu.editor.reopen_edit = false
-										imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE)
+										imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование элемента ' .. fa.PEN_TO_SQUARE .. '##edit_item')
 									end
 									imgui.EndChild()
 								end
@@ -13209,21 +15513,50 @@ imgui.OnFrame(
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 								if imgui.BeginPopupModal(fa.CIRCLE_PLUS .. u8' Выберите что именно нужно добавить ' .. fa.CIRCLE_PLUS, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 									change_dpi()
-									if not MODULE.PieMenu.editor.selector then MODULE.PieMenu.editor.selector = imgui.new.int(0) end
-									if imgui.ItemSelector(u8'', { u8'Один пункт', u8'Подменю для пунктов' }, MODULE.PieMenu.editor.selector, 200 * settings.ui.dpi) then
-										local bool = (MODULE.PieMenu.editor.selector[0] ~= 2)
-										local number = #MODULE.PieMenu.editor.current
-										if number < 8 then
-											number = number + 1
-											if bool then
-												table.insert(MODULE.PieMenu.editor.current, {name = 'Item ' .. number, icon = '', action = 'Item ' .. number})
-											else
-												table.insert(MODULE.PieMenu.editor.current, {name = 'SubMenu ' .. number, icon = '', next = {}})
-											end
-											save_module('piemenu')
+									local pe = MODULE.PieMenu.editor
+									local dpi = settings.ui.dpi
+									local depth = #pe.history
+									local can_sub = depth < PIE_MAX_DEPTH
+									local full = #pe.current >= 8
+									local bw = 200 * dpi
+									local bh = 28 * dpi
+									local g = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+									local function choice(label, id, enabled, base)
+										if enabled then
+											imgui.PushStyleColor(imgui.Col.Button, base)
+											imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, base.x * 1.30), math.min(1, base.y * 1.30), math.min(1, base.z * 1.30), 1))
+											imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(base.x * 0.75, base.y * 0.75, base.z * 0.75, 1))
+											imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
 										else
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для стабильности лимит 8 элементов в одном меню, используйте подменю!', message_color)
+											imgui.PushStyleColor(imgui.Col.Button, g)
+											imgui.PushStyleColor(imgui.Col.ButtonHovered, g)
+											imgui.PushStyleColor(imgui.Col.ButtonActive, g)
+											imgui.PushStyleColor(imgui.Col.Text, g)
 										end
+										local clicked = imgui.Button(label .. '##' .. id, imgui.ImVec2(bw, bh))
+										imgui.PopStyleColor(4)
+										return clicked
+									end
+									if choice(u8'Один пункт', 'pie_add_item', not full, imgui.ImVec4(0.16, 0.42, 0.80, 1)) then
+										if pie_add('item') then imgui.CloseCurrentPopup() end
+									end
+									if imgui.IsItemHovered() then
+										imgui.SetTooltip(u8(full and 'В этом меню уже 8 элементов.' or 'Обычный пункт: отправляет действие в чат.'))
+									end
+									imgui.SameLine()
+									if choice(u8'Подменю для пунктов', 'pie_add_sub', can_sub and not full, imgui.ImVec4(0.20, 0.55, 0.45, 1)) then
+										if pie_add('sub') then imgui.CloseCurrentPopup() end
+									end
+									if imgui.IsItemHovered() then
+										if not can_sub then
+											imgui.SetTooltip(u8('Максимум ' .. PIE_MAX_DEPTH .. ' уровня вложенности подменю.'))
+										elseif full then
+											imgui.SetTooltip(u8'В этом меню уже 8 элементов.')
+										else
+											imgui.SetTooltip(u8'Вложенное меню со своими пунктами.')
+										end
+									end
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##pie_add_cancel', imgui.ImVec2(-1, 25 * dpi)) then
 										imgui.CloseCurrentPopup()
 									end
 									imgui.PopFont()
@@ -13253,8 +15586,8 @@ imgui.OnFrame(
 								imgui.PopFont()
 								imgui.EndPopup()
 							end
-							imgui.EndChild()
 						end
+						imgui.EndChild()
 						imgui.EndTabItem()
 					end
 					if imgui.BeginTabItem(fa.KEYBOARD .. (IS_MOBILE and u8' Кнопочки' or u8' Хоткеи ')) then
@@ -13304,7 +15637,7 @@ imgui.OnFrame(
 												MODULE.PieMenu.Window[0] = settings.general.piemenu
 												save_settings()
 											else
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У вас отсутствует библиотека PieMenu, невозможно включить/настроить круговое меню!', message_color)
+												net_toast('Библиотека PieMenu не загружена: включить и настроить круговое меню нельзя.', { tone = 'err', title = 'PieMenu', icon = 'COMPASS', sound = true })
 											end
 										end
 									}
@@ -13354,8 +15687,7 @@ imgui.OnFrame(
 										if MODULE.Buttons[WindowName] then
 											MODULE.Buttons[WindowName][0] = button.enable
 										else
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Кнопка заработает только после перезагрузки хелпера или перезахода в игру!', message_color)
-											play_sound()
+											net_toast('Кнопка заработает после перезагрузки хелпера или перезахода в игру.', { tone = 'warn', title = 'Кнопки', icon = 'CLOCK_ROTATE_LEFT', sound = true })
 										end
 										save_module('buttons')
 									end
@@ -13404,8 +15736,7 @@ imgui.OnFrame(
 											button.size.x = MODULE.Buttons.Editor.size.x[0]
 											button.size.y = MODULE.Buttons.Editor.size.y[0]
 											save_module('buttons')
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Размер изменится только после перезагрузки хелпера или перезахода в игру!', message_color)
-											play_sound()
+											net_toast('Размер применится после перезагрузки хелпера или перезахода в игру.', { tone = 'warn', title = 'Кнопки', icon = 'MAXIMIZE', sound = true })
 											imgui.CloseCurrentPopup()
 										end
 										imgui.PopFont()
@@ -13567,7 +15898,13 @@ imgui.OnFrame(
 				imgui.InputTextWithHint('##notes_search', u8'Поиск заметок...', MODULE.Main.notes_search, 128)
 				imgui.PopItemWidth()
 				imgui.Separator()
-				local query_raw = u8:decode(ffi.string(MODULE.Main.notes_search))
+				if not MODULE.Main.notes_search then MODULE.Main.notes_search = imgui.new.char[128]('') end
+				local q_raw = (ffi.string(MODULE.Main.notes_search, 128):match('^[^%z]*') or '')
+				local query_raw = q_raw
+				if q_raw ~= '' then
+					local dec = u8:decode(q_raw)
+					query_raw = (type(dec) == 'string') and dec or q_raw
+				end
 				local note_search_results = get_note_search_results(modules.notes.data, query_raw)
 				MODULE.Main.notes_last_query = MODULE.Main.notes_last_query or ''
 				if query_raw ~= MODULE.Main.notes_last_query then
@@ -13600,7 +15937,9 @@ imgui.OnFrame(
 						for i, note in ipairs(modules.notes.data) do
 							if not note_search_results or note_search_results[i] then
 								any_shown = true
-								if imgui.Selectable(su8(note.note_name or '') .. '##note_sel_' .. i, sel == i) then
+								local nlabel = (note.note_name and note.note_name ~= '') and note.note_name or ('Заметка ' .. i)
+								local nlu = fit_u8(nlabel, math.max(40 * dpi, imgui.GetContentRegionAvail().x - 2 * st.ItemSpacing.x))
+								if imgui.Selectable(nlu .. '##note_sel_' .. i, sel == i) then
 									MODULE.Main.notes_selected = i
 									sel = i; sel_note = note
 								end
@@ -13616,6 +15955,8 @@ imgui.OnFrame(
 					if imgui.Button(fa.CIRCLE_PLUS .. u8' Создать', imgui.ImVec2(-1, btn_h)) then
 						table.insert(modules.notes.data, {note_name = "Новая заметка " .. (#modules.notes.data + 1), note_text = ""})
 						MODULE.Main.notes_selected = #modules.notes.data
+						if MODULE.Main.notes_search then ffi.fill(MODULE.Main.notes_search, 128, 0) end
+						MODULE.Main.notes_last_query = ''
 						invalidate_note_search()
 						save_module('notes')
 					end
@@ -13694,15 +16035,22 @@ imgui.OnFrame(
 						imgui.PushItemWidth(578 * dpi)
 						imgui.InputText(u8'##note_name', MODULE.Note.input_name, 256)
 						imgui.InputTextMultiline("##note_text", MODULE.Note.input_text, 1048576, imgui.ImVec2(578 * dpi, 329 * dpi))
-						imgui.EndChild()
+						imgui.PopItemWidth()
 					end
+					imgui.EndChild()
 					if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##note_edit', imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then imgui.CloseCurrentPopup() end
 					imgui.SameLine()
 					if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##note_edit', imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then
 						local n = modules.notes.data[MODULE.Note.edit_index or sel]
 						if n then
-							n.note_name = u8:decode(ffi.string(MODULE.Note.input_name))
-							n.note_text = u8:decode(ffi.string(MODULE.Note.input_text)):gsub('\n', '&')
+							local function buf_cp(b, cap)
+								local s = (ffi.string(b, cap):match('^[^%z]*') or '')
+								if s == '' then return '' end
+								local d = u8:decode(s)
+								return (type(d) == 'string') and d or s
+							end
+							n.note_name = buf_cp(MODULE.Note.input_name, 256)
+							n.note_text = buf_cp(MODULE.Note.input_text, 1048576):gsub('\n', '&')
 							invalidate_note_cache()
 							invalidate_note_search()
 							save_module('notes')
@@ -13750,7 +16098,12 @@ imgui.OnFrame(
 				imgui.InputTextWithHint('##news_search', u8'Поиск новостей...', MODULE.Main.news_search, 128)
 				imgui.PopItemWidth()
 				imgui.Separator()
-				local news_query_raw = u8:decode(ffi.string(MODULE.Main.news_search))
+				local nq_raw = (ffi.string(MODULE.Main.news_search, 128):match('^[^%z]*') or '')
+				local news_query_raw = nq_raw
+				if nq_raw ~= '' then
+					local dec = u8:decode(nq_raw)
+					news_query_raw = (type(dec) == 'string') and dec or nq_raw
+				end
 				local list = MODULE.News.visible or MODULE.News.list or {}
 				local news_search_results = get_news_search_results(list, news_query_raw)
 				MODULE.News.last_query = MODULE.News.last_query or ''
@@ -13795,16 +16148,42 @@ imgui.OnFrame(
 										col_vec = imgui.ImVec4(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, 1)
 									end
 									local label = (n.title ~= '' and n.title) or (n.status_text or 'Новость')
-									local lu, ltr = fit_u8(label, math.max(40 * dpi, imgui.GetContentRegionAvail().x - 2 * st.ItemSpacing.x))
-									imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0,0,0,0))
-									if imgui.Selectable(lu .. '##news_sel_' .. i, sel == i) then
+									local row_w = imgui.GetContentRegionAvail().x
+									local max_tw = math.max(20 * dpi, row_w - 2 * st.FramePadding.x)
+									local lu, ltr = fit_u8(label, max_tw)
+									if imgui.CalcTextSize(lu).x > max_tw then
+										while #lu > 1 and imgui.CalcTextSize(lu .. '...').x > max_tw do lu = lu:sub(1, #lu - 1) end
+										while #lu > 1 do
+											local b = lu:byte(#lu)
+											if b and b >= 0x80 and b < 0xC0 then lu = lu:sub(1, #lu - 1) else break end
+										end
+										lu = lu .. '...'
+										ltr = true
+									end
+									local row_x = imgui.GetCursorScreenPos().x
+									if imgui.Selectable('##news_sel_' .. i, sel == i) then
 										MODULE.News.selected = i
 										sel = i; sel_news = n
 									end
-									imgui.PopStyleColor()
 									local item_min = imgui.GetItemRectMin()
-									imgui.SetCursorScreenPos(imgui.ImVec2(item_min.x + st.FramePadding.x, item_min.y + st.FramePadding.y))
-									ol_text(col_vec, lu, true)
+									local item_max = imgui.GetItemRectMax()
+									local next_y = imgui.GetCursorScreenPos().y
+									local dl_news = imgui.GetWindowDrawList()
+									local tx = item_min.x + st.FramePadding.x
+									local ty = item_min.y + st.FramePadding.y
+									local tcol = imgui.GetColorU32Vec4(col_vec or imgui.ImVec4(1, 1, 1, 1))
+									dl_news:PushClipRect(imgui.ImVec2(item_min.x, item_min.y), imgui.ImVec2(item_max.x, item_max.y), true)
+									local ol = tonumber(settings.ui.outline_thickness) or 0
+									if ol > 0 then
+										local oc = imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.85))
+										dl_news:AddText(imgui.ImVec2(tx - ol, ty), oc, lu)
+										dl_news:AddText(imgui.ImVec2(tx + ol, ty), oc, lu)
+										dl_news:AddText(imgui.ImVec2(tx, ty - ol), oc, lu)
+										dl_news:AddText(imgui.ImVec2(tx, ty + ol), oc, lu)
+									end
+									dl_news:AddText(imgui.ImVec2(tx, ty), tcol, lu)
+									dl_news:PopClipRect()
+									imgui.SetCursorScreenPos(imgui.ImVec2(row_x, next_y))
 									if imgui.IsItemHovered() then
 										local tmeta = {}
 										if n.date and n.date ~= '' then tmeta[#tmeta + 1] = n.date end
@@ -13824,6 +16203,11 @@ imgui.OnFrame(
 					end
 					imgui.EndChild()
 					if imgui.Button(fa.DOWNLOAD .. u8' Обновить', imgui.ImVec2(-1, btn_h)) then
+						if type(imgui.ReleaseTexture) == 'function' then
+							for _, old in ipairs(MODULE.News.list or {}) do
+								if old._tex then pcall(imgui.ReleaseTexture, old._tex); old._tex = nil end
+							end
+						end
 						load_news(true)
 						invalidate_news_search()
 					end
@@ -13975,9 +16359,10 @@ imgui.OnFrame(
 					{ icon = fa.USERS, 		 name = 'Кастомный интерфейс' },
 					{ icon = fa.TABLE_LIST,  name = 'Кастомный TAB' },
 					{ icon = fa.DOWNLOAD,    name = 'Обновления и бета' },
-					{ icon = fa.DATABASE,    name = 'Данные' },
+					{ icon = fa.DATABASE,    name = 'Данные и копии' },
 					{ icon = fa.COMMENTS,    name = 'Мессенджер и сеть' },
 					{ icon = fa.BELL,        name = 'Уведомления' },
+					{ icon = fa.VOLUME_HIGH, name = 'Звук' },
 					{ icon = fa.HEADSET,     name = 'Поддержка' },
 				}
 				MODULE.Main.settings_section = MODULE.Main.settings_section or 1
@@ -13990,7 +16375,12 @@ imgui.OnFrame(
 					if imgui.BeginChild('##set_nav', imgui.ImVec2(-1, body_h - btn_h - gap_y), true) then
 						for i, s in ipairs(SETTINGS_SECTIONS) do
 							local custom_org_on = modules.orglists and modules.orglists.data and (modules.orglists.data.custom_leaders or modules.orglists.data.custom_zams)
-							local disabled = ((i == 3) and not crosshair_on) or ((i == 4) and not (custom_members_on or custom_org_on)) or ((i == 5) and not scoreboard_on) or ((i == 8) and settings.general.disable_device_data == true)
+							local custom_finka_on = isMode('mafia') and settings.mafia and settings.mafia.finkovozka and settings.mafia.finkovozka.enable == true
+							local custom_zeks_on = isMode('gov') and settings.gov and settings.gov.custom_zeks ~= false
+							local sound_off = settings.sound and settings.sound.enabled == false
+							local notif_off = settings.notifications and settings.notifications.mode == 'off'
+							local backup_nav_off = settings.general.backup_enabled ~= true
+							local disabled = ((i == 3) and not crosshair_on) or ((i == 4) and not (custom_members_on or custom_org_on or custom_finka_on or custom_zeks_on)) or ((i == 5) and not scoreboard_on) or ((i == 7) and backup_nav_off) or ((i == 8) and settings.general.disable_device_data == true) or ((i == 9) and notif_off) or ((i == 10) and sound_off)
 							if disabled then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.55)) end
 							if imgui.Selectable(s.icon .. ' ' .. su8(s.name) .. '##setnav' .. i, MODULE.Main.settings_section == i) then
 								MODULE.Main.settings_section = i
@@ -14032,13 +16422,13 @@ imgui.OnFrame(
 								local nu, ntr = fit_u8(acc.name, name_w)
 								imgui.TextColored(imgui.ImVec4(0.25, 0.85, 0.35, 1.0), nu)
 								if ntr and imgui.IsItemHovered() then imgui.SetTooltip(su8(acc.name)) end
-								imgui.Text(fa.GLOBE .. su8' Сервер: ' .. su8(acc.server or ''))
+								imgui.Text('%s', fa.GLOBE .. su8' Сервер: ' .. su8(acc.server or ''))
 								local p_data = modules.player and modules.player.data
 								local org_full = (p_data and p_data.fraction and p_data.fraction ~= '') and p_data.fraction or 'Отсутствует'
 								local org_prefix = getHelperIcon() .. su8' Организация: '
 								local max_w = imgui.GetColumnWidth() - imgui.CalcTextSize(org_prefix).x - imgui.GetStyle().ItemSpacing.x
 								local org_u8, org_tr = fit_u8(org_full, max_w)
-								imgui.Text(org_prefix .. org_u8)
+								imgui.Text('%s', org_prefix .. org_u8)
 								if org_tr and imgui.IsItemHovered() then imgui.SetTooltip(su8(org_full)) end
 								imgui.NextColumn()
 								local days = acc.use_days or 1
@@ -14098,7 +16488,7 @@ imgui.OnFrame(
 						else
 							if imgui.RadioButtonIntPtr(su8' Custom', MODULE.Main.theme, 0) then
 								MODULE.Main.theme[0] = settings.ui.theme
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Установите библиотеку MoonMonet!', message_color)
+								net_toast('Для темы Custom нужна библиотека MoonMonet.', { tone = 'warn', title = 'Интерфейс', icon = 'PALETTE' })
 							end
 						end
 						imgui.NextColumn()
@@ -14170,6 +16560,75 @@ imgui.OnFrame(
 						imgui.PopItemWidth()
 						imgui.Columns(1)
 						imgui.Separator()
+						do
+							local ny_st = imgui.GetStyle()
+							local ny_bw = (imgui.GetContentRegionAvail().x - 2 * ny_st.ItemSpacing.x) / 3
+							local ny_light = (settings.ui.theme == 2)
+							local ny_acc = ny_light and imgui.ImVec4(0.09, 0.42, 0.78, 1) or imgui.ImVec4(0.30, 0.80, 1.00, 1)
+							local ny_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+							local ny_mode = settings.ui.newyear or 'auto'
+							local ny_on = ny_active()
+							MODULE.Main._ny_modes = MODULE.Main._ny_modes or {
+								{ id = 'auto', label = 'Авто',      tip = 'С 20 декабря по 8 января включается само.' },
+								{ id = 'on',   label = 'Включить',  tip = 'Показывать всегда, независимо от даты.' },
+								{ id = 'off',  label = 'Выключить', tip = 'Полностью выключить оформление.' },
+							}
+							imgui.Text((fa.SNOWFLAKE or fa.STAR or fa.PALETTE) .. su8' Новогоднее оформление:')
+							for i, m in ipairs(MODULE.Main._ny_modes) do
+								if i > 1 then imgui.SameLine() end
+								local act = (ny_mode == m.id)
+								if act then
+									imgui.PushStyleColor(imgui.Col.Button, ny_acc)
+									imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, ny_acc.x * 1.2), math.min(1, ny_acc.y * 1.2), math.min(1, ny_acc.z * 1.2), 1))
+									imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(ny_acc.x * 0.8, ny_acc.y * 0.8, ny_acc.z * 0.8, 1))
+									imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+								end
+								if imgui.Button(su8(m.label) .. '##ny_mode_' .. m.id, imgui.ImVec2(ny_bw, 24 * dpi)) and not act then
+									settings.ui.newyear = m.id
+									save_settings()
+									if LOGO then LOGO.ny_checked = 0 end
+								end
+								if act then imgui.PopStyleColor(4) end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8(m.tip)) end
+							end
+							local function ny_cb(key, label, tip)
+								local cb = MODULE.Main[key .. '_cb']
+								if not cb then cb = imgui.new.bool(settings.ui[key] ~= false); MODULE.Main[key .. '_cb'] = cb end
+								cb[0] = settings.ui[key] ~= false
+								if not ny_on then
+									imgui.PushStyleColor(imgui.Col.Text, ny_gray)
+									imgui.PushStyleColor(imgui.Col.CheckMark, ny_gray)
+								end
+								if imgui.Checkbox(su8(label) .. '##' .. key, cb) then
+									if ny_on then
+										settings.ui[key] = cb[0]
+										save_settings()
+										if key == 'ny_logo' and LOGO then LOGO.ny_checked = 0 end
+									else
+										cb[0] = settings.ui[key] ~= false
+									end
+								end
+								if not ny_on then
+									imgui.PopStyleColor(2)
+									if imgui.IsItemHovered() then
+										imgui.SetTooltip(su8'Оформление сейчас не показывается. Выберите «Включить», чтобы посмотреть вне сезона.')
+									end
+								elseif imgui.IsItemHovered() then
+									imgui.SetTooltip(su8(tip))
+								end
+							end
+							ny_cb('ny_garland', 'Гирлянда по контуру', 'Огоньки по внешней рамке всех окон хелпера.')
+							imgui.SameLine()
+							ny_cb('ny_snow', 'Снег в окнах', 'Хлопья снега поверх содержимого окон.')
+							imgui.SameLine()
+							ny_cb('ny_logo', 'Логотип', 'Праздничный логотип вместо обычного, если загружен ny_logo.png.')
+							if not ny_on then
+								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+								imgui.TextDisabled(su8'Оформление появится с 20 декабря. Режим «Включить» показывает его сразу.')
+								imgui.PopTextWrapPos()
+							end
+						end
+						imgui.Separator()
 						imgui.AlignTextToFramePadding()
 						imgui.Text(fa.TAG .. su8' Префикс в чате:')
 						imgui.SameLine()
@@ -14187,7 +16646,7 @@ imgui.OnFrame(
 							settings.ui.chat_prefix = typed
 							CHAT_PREFIX = typed
 							save_settings()
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Префикс изменён.', message_color)
+							notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Префикс в чате изменён на ' .. typed .. '.', message_color)
 						end
 						if prefix_changed then
 							imgui.SameLine()
@@ -14195,7 +16654,7 @@ imgui.OnFrame(
 								settings.ui.chat_prefix = typed
 								CHAT_PREFIX = typed
 								save_settings()
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Префикс изменён.', message_color)
+								notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Префикс в чате изменён на ' .. typed .. '.', message_color)
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Применить новый префикс') end
 						end
@@ -14281,7 +16740,8 @@ imgui.OnFrame(
 									local nm = ffi.string(MODULE.Crosshair.font_name_buf)
 									if nm == '' then nm = 'Arial' end
 									local sz = MODULE.Crosshair.font_size[0]
-									_G.__crosshair_font = renderCreateFont(nm, sz, 1)
+									if _G.__crosshair_font then renderFreeFont(_G.__crosshair_font) end
+									_G.__crosshair_font, _G.__crosshair_font_nm, _G.__crosshair_font_sz = renderCreateFont(nm, sz, 1), nm, sz
 									modules.crosshair.data.font_name = nm
 									modules.crosshair.data.font_size = sz
 									save_module('crosshair')
@@ -14301,21 +16761,23 @@ imgui.OnFrame(
 						end
 					elseif sec == 4 then
 						local md = modules.members.data
+						local btn_h = 25 * dpi
+						local gap_y = imgui.GetStyle().ItemSpacing.y
 						
-						imgui.CenterText((fa.USERS) .. su8' Кастомный /members ' .. (fa.USERS))
+						imgui.CenterText(fa.USERS .. su8' Кастомный /members ' .. fa.USERS)
 						imgui.Separator()
 
 						if not custom_members_on then
-							imgui.NewLine()
-							imgui.CenterTextDisabled((fa.USERS) .. su8' Кастомный /members выключен.')
+							imgui.NewLine(); imgui.NewLine()
+							imgui.CenterTextDisabled(fa.USERS .. su8' Кастомный /members выключен.')
 							imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
-							imgui.TextDisabled(su8'Список сотрудников в кастомном-окне: сортировка, подсветка AFK и выговоров, свои пометки.')
+							imgui.TextDisabled(su8'Список сотрудников в кастомном окне: сортировка, подсветка AFK и выговоров, свои пометки.')
 							imgui.PopTextWrapPos()
 							imgui.NewLine()
 							if imgui.CenterButton(fa.CIRCLE_CHECK .. su8' Включить кастомный /members') then
 								modules.members.data.custom_members = true
 								MODULE.Main.custom_members_cb[0] = true
-								save_settings()
+								save_module('members')
 							end
 						else
 							if not MODULE.Main.members_auto_cb then MODULE.Main.members_auto_cb = imgui.new.bool(md.auto_update ~= false) end
@@ -14325,6 +16787,19 @@ imgui.OnFrame(
 							end
 							if imgui.IsItemHovered() then
 								imgui.SetTooltip(su8('Автоматически отправлять /members каждые ' .. (md.update_period or 3) .. ' сек.\nМинимум 3с - при меньшем интервал ограничит анти-флуд окно.'))
+							end
+							local rank_num = (modules.player and modules.player.data and tonumber(modules.player.data.fraction_rank_number)) or 0
+							if rank_num >= 9 then
+								settings.vip = settings.vip or {}
+								if not MODULE.Main.members_vip_auto_cb then MODULE.Main.members_vip_auto_cb = imgui.new.bool(false) end
+								MODULE.Main.members_vip_auto_cb[0] = settings.vip.auto_update_members == true
+								if scb(su8'Фоновое автообновление списка /members', MODULE.Main.members_vip_auto_cb) then
+									settings.vip.auto_update_members = MODULE.Main.members_vip_auto_cb[0]
+									save_settings()
+								end
+								if imgui.IsItemHovered() then
+									imgui.SetTooltip(su8'Автоматически обновляет список сотрудников /members каждые 5 секунд, даже если меню закрыто.\nДанные всегда актуальны для лидерского фастменю и выдачи премий.')
+								end
 							end
 							imgui.Separator()
 							imgui.Columns(2, '##members_cols', false)
@@ -14348,8 +16823,9 @@ imgui.OnFrame(
 							imgui.Columns(1)
 							imgui.Separator()
 							imgui.Columns(2, '##members_auto_cols', false)
+							local vip_on = settings.vip and settings.vip.auto_update_members == true
 							local auto_off = not md.auto_update
-							if auto_off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
+							if auto_off or vip_on then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
 							if not MODULE.Members.update_period_slider then MODULE.Members.update_period_slider = imgui.new.int(md.update_period or 3) end
 							imgui.Text((fa.ARROWS_ROTATE or fa.CLOCK or fa.CIRCLE_INFO) .. su8' Интервал обновления (с):')
 							imgui.PushItemWidth(-1)
@@ -14359,10 +16835,10 @@ imgui.OnFrame(
 								save_module('members')
 							end
 							imgui.PopItemWidth()
-							if auto_off then
+							if auto_off or vip_on then
 								MODULE.Members.update_period_slider[0] = period_before
 								imgui.PopStyleColor()
-								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Доступно при включённом авто-обновлении.') end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8(vip_on and 'При VIP-автообновлении интервал фиксированный: 5 сек.' or 'Доступно при включённом авто-обновлении.')) end
 							end
 							imgui.NextColumn()
 							if not MODULE.Members.afk_slider then MODULE.Members.afk_slider = imgui.new.int(md.afk_threshold or 5) end
@@ -14428,28 +16904,30 @@ imgui.OnFrame(
 							if imgui.Button(fa.TOGGLE_OFF .. su8' Отключить кастомный /members', imgui.ImVec2(-1, btn_h)) then
 								modules.members.data.custom_members = false
 								if MODULE.Main.custom_members_cb then MODULE.Main.custom_members_cb[0] = false end
-								save_settings()
+								MODULE.Members.Window[0] = false
+								MODULE.Members.open_requested = false
+								MODULE.Members.upd.check = false
+								save_module('members')
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
 						end
 						
 						local od = modules.orglists.data
-						
 						imgui.Separator()
 						
-						local function render_orglist_settings(kind, label, cb_key)
+						local function render_orglist_settings(kind, label, cb_key, icon)
 							local is_on = od[kind] ~= false
 							local cb = MODULE.OrgLists[cb_key]
 							if not cb then cb = imgui.new.bool(is_on); MODULE.OrgLists[cb_key] = cb end
 							
-							imgui.CenterText((fa.CROWN or fa.USERS) .. su8(' Кастомный ' .. label .. ' ') .. (fa.CROWN or fa.USERS))
+							imgui.CenterText((icon or fa.CROWN) .. su8(' Кастомный ' .. label .. ' ') .. (icon or fa.CROWN))
 							imgui.Separator()
 							
 							if not is_on then
-								imgui.NewLine()
-								imgui.CenterTextDisabled((fa.USERS) .. su8(' Кастомный ' .. label .. ' выключен.'))
+								imgui.NewLine(); imgui.NewLine()
+								imgui.CenterTextDisabled((icon or fa.CROWN) .. su8(' Кастомный ' .. label .. ' выключен.'))
 								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
-								imgui.TextDisabled(su8('Список ' .. label .. ' в кастомном-окне: сортировка, подсветка AFK.'))
+								imgui.TextDisabled(su8('Список ' .. label .. ' в кастомном окне: сортировка, подсветка AFK, звонки по клику.'))
 								imgui.PopTextWrapPos()
 								imgui.NewLine()
 								if imgui.CenterButton(fa.CIRCLE_CHECK .. su8(' Включить кастомный ' .. label)) then
@@ -14460,7 +16938,6 @@ imgui.OnFrame(
 								imgui.NewLine()
 							else
 								imgui.Columns(2, '##org_' .. kind .. '_cols', false)
-								
 								local auto_key = kind .. '_auto_update'
 								local auto_cb_key = kind .. '_auto_cb'
 								if not MODULE.OrgLists[auto_cb_key] then MODULE.OrgLists[auto_cb_key] = imgui.new.bool(od[auto_key] ~= false) end
@@ -14469,9 +16946,7 @@ imgui.OnFrame(
 									save_module('orglists')
 								end
 								if imgui.IsItemHovered() then imgui.SetTooltip(su8('Автоматически запрашивать ' .. label .. ', пока открыто окно.')) end
-								
 								imgui.NextColumn()
-								
 								local delay_key = kind .. '_open_delay'
 								if not MODULE.OrgLists[delay_key .. '_sl'] then MODULE.OrgLists[delay_key .. '_sl'] = imgui.new.int(od[delay_key] or od.open_delay or 350) end
 								imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Задержка (мс):')
@@ -14479,11 +16954,9 @@ imgui.OnFrame(
 								imgui.PushItemWidth(-1)
 								if imgui.SliderInt('##org_' .. kind .. '_delay', MODULE.OrgLists[delay_key .. '_sl'], 0, 2000) then od[delay_key] = MODULE.OrgLists[delay_key .. '_sl'][0]; save_module('orglists') end
 								imgui.PopItemWidth()
-								
 								imgui.Columns(1)
 								imgui.Separator()
 								imgui.Columns(2, '##org_' .. kind .. '_cols2', false)
-								
 								local cd_key = kind .. '_open_cooldown'
 								if not MODULE.OrgLists[cd_key .. '_sl'] then MODULE.OrgLists[cd_key .. '_sl'] = imgui.new.int(od[cd_key] or od.open_cooldown or 3) end
 								imgui.Text(fa.SHIELD_HALVED .. su8' КД между открытиями (с):')
@@ -14491,9 +16964,7 @@ imgui.OnFrame(
 								imgui.PushItemWidth(-1)
 								if imgui.SliderInt('##org_' .. kind .. '_cd', MODULE.OrgLists[cd_key .. '_sl'], 2, 30) then od[cd_key] = MODULE.OrgLists[cd_key .. '_sl'][0]; save_module('orglists') end
 								imgui.PopItemWidth()
-								
 								imgui.NextColumn()
-								
 								local afk_key = kind .. '_afk_threshold'
 								if not MODULE.OrgLists[afk_key .. '_sl'] then MODULE.OrgLists[afk_key .. '_sl'] = imgui.new.int(od[afk_key] or od.afk_threshold or 5) end
 								imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Порог AFK (м):')
@@ -14524,7 +16995,7 @@ imgui.OnFrame(
 									save_module('orglists')
 								end
 								if imgui.IsItemHovered() then imgui.SetTooltip(su8('Подсвечивать четные строки для удобства чтения.')) end
-								imgui.Separator()						
+								imgui.Separator()
 								imgui.Text(fa.PALETTE .. su8' Цвета AFK-подсветки:')
 								local warn_key = kind .. '_afk_warn_color'
 								local over_key = kind .. '_afk_over_color'
@@ -14559,9 +17030,153 @@ imgui.OnFrame(
 								imgui.Spacing()
 							end
 						end
-						render_orglist_settings('custom_leaders', '/leaders', 'leaders_cb')
+						
+						render_orglist_settings('custom_leaders', '/leaders', 'leaders_cb', fa.CROWN)
 						imgui.Separator()
-						render_orglist_settings('custom_zams', '/zams', 'zams_cb')
+						render_orglist_settings('custom_zams', '/zams', 'zams_cb', fa.USER_TIE)
+
+						if isMode('gov') then
+							imgui.Separator()
+							imgui.CenterText(fa.HANDCUFFS .. su8' Кастомный /zeks ' .. fa.HANDCUFFS)
+							imgui.Separator()
+							
+							local zeks_on = settings.gov.custom_zeks ~= false
+							if not zeks_on then
+								imgui.NewLine(); imgui.NewLine()
+								imgui.CenterTextDisabled(fa.HANDCUFFS .. su8' Кастомный /zeks выключен.')
+								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+								imgui.TextDisabled(su8'Выводит список заключенных в удобном окне с авто-обновлением и таймерами.')
+								imgui.PopTextWrapPos()
+								imgui.NewLine()
+								if imgui.CenterButton(fa.CIRCLE_CHECK .. su8' Включить кастомный /zeks') then
+									settings.gov.custom_zeks = true
+									save_settings()
+								end
+							else
+								local auto_zeks_on = settings.gov.auto_update_zeks ~= false
+								if not MODULE.Main.gov_zeks_auto_cb then MODULE.Main.gov_zeks_auto_cb = imgui.new.bool(auto_zeks_on) end
+								MODULE.Main.gov_zeks_auto_cb[0] = auto_zeks_on
+								
+								if scb(su8' Автообновление списка заключенных', MODULE.Main.gov_zeks_auto_cb) then
+									settings.gov.auto_update_zeks = MODULE.Main.gov_zeks_auto_cb[0]
+									save_settings()
+								end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Автоматически обновляет список /zeks, пока открыто окно.') end
+								
+								if auto_zeks_on then
+									imgui.Separator()
+									imgui.Columns(2, '##zeks_cols', false)
+									if not MODULE.Zeks.update_period_slider then 
+										MODULE.Zeks.update_period_slider = imgui.new.int(settings.gov.zeks_update_period or 10) 
+									else
+										MODULE.Zeks.update_period_slider[0] = settings.gov.zeks_update_period or 10
+									end
+									
+									imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Интервал обновления (с):')
+									if imgui.IsItemHovered() then imgui.SetTooltip(su8'Как часто обновлять список заключенных (от 5 до 60 сек).') end
+									imgui.PushItemWidth(-1)
+									if imgui.SliderInt('##gov_zeks_period', MODULE.Zeks.update_period_slider, 5, 60) then
+										settings.gov.zeks_update_period = MODULE.Zeks.update_period_slider[0]
+										save_settings()
+									end
+									imgui.PopItemWidth()
+									imgui.Columns(1)
+								end
+								
+								imgui.Separator()
+								if imgui.Button(fa.TOGGLE_OFF .. su8' Отключить кастомный /zeks', imgui.ImVec2(-1, btn_h)) then
+									settings.gov.custom_zeks = false
+									save_settings()
+								end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
+							end
+						end
+
+						if isMode('mafia') then
+							imgui.Separator()
+							imgui.CenterText((fa.SACK_DOLLAR or fa.CAR) .. su8' Кастомная финковозка ' .. (fa.SACK_DOLLAR or fa.CAR))
+							imgui.Separator()
+
+							settings.mafia = settings.mafia or {}
+							settings.mafia.finkovozka = settings.mafia.finkovozka or { enable = false, auto_route = false, max = 50000000 }
+							local fk = settings.mafia.finkovozka
+							local finka_on = fk.enable == true
+
+							if not finka_on then
+								imgui.NewLine(); imgui.NewLine()
+								imgui.CenterTextDisabled((fa.SACK_DOLLAR or fa.CAR) .. su8' Кастомная финковозка выключена.')
+								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+								imgui.TextDisabled(su8'Заменяет диалог финковозки на список с балансами и расстояниями. Показывает заполненность грузовика, клик по бизнесу ставит метку.')
+								imgui.PopTextWrapPos()
+								imgui.NewLine()
+								if imgui.CenterButton(fa.CIRCLE_CHECK .. su8' Включить кастомную финковозку') then
+									fk.enable = true
+									save_settings()
+								end
+							else
+								local max_cargo = MODULE.Finkovoz.max_cargo or 50000000
+								local fmt = MODULE.Finkovoz.format_amount
+								local light = (settings.ui.theme == 2)
+								local gold  = light and imgui.ImVec4(0.60, 0.42, 0.00, 1) or imgui.ImVec4(1.00, 0.80, 0.25, 1)
+								local green = light and imgui.ImVec4(0.05, 0.45, 0.20, 1) or imgui.ImVec4(0.35, 0.85, 0.45, 1)
+								local st = imgui.GetStyle()
+								local avail = imgui.GetContentRegionAvail().x
+								local cur = math.max(0, math.min(max_cargo, tonumber(fk.max) or max_cargo))
+
+								if not MODULE.Finkovoz.max_input then MODULE.Finkovoz.max_input = imgui.new.int(cur) end
+								MODULE.Finkovoz.max_input[0] = cur
+
+								imgui.Text((fa.SACK_DOLLAR or fa.CIRCLE_INFO) .. su8' Лимит вирт за рейс:')
+								imgui.SameLine()
+								imgui.TextColored(gold, '$' .. fmt(cur))
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Максимальное кол-во вирт для перевозки за раз.\nДо 50КК при FULL улучшении грузовика.') end
+								imgui.PushItemWidth(-1)
+								if imgui.InputInt('##finka_max', MODULE.Finkovoz.max_input, 0, 0) then
+									local value = math.max(0, math.min(max_cargo, MODULE.Finkovoz.max_input[0]))
+									MODULE.Finkovoz.max_input[0] = value
+									if fk.max ~= value then fk.max = value; save_settings() end
+								end
+								imgui.PopItemWidth()
+
+								local presets = { 10000000, 25000000, max_cargo }
+								local pw = (avail - (#presets - 1) * st.ItemSpacing.x) / #presets
+								for i, v in ipairs(presets) do
+									if i > 1 then imgui.SameLine() end
+									local active = (cur == v)
+									if active then
+										imgui.PushStyleColor(imgui.Col.Button, green)
+										imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+									end
+									local lbl = fmt(v / 1000000) .. su8'КК'
+									if imgui.Button(lbl .. '##finka_preset_' .. i, imgui.ImVec2(pw, 22 * dpi)) then
+										fk.max = v
+										MODULE.Finkovoz.max_input[0] = v
+										save_settings()
+									end
+									if active then imgui.PopStyleColor(2) end
+									if imgui.IsItemHovered() then imgui.SetTooltip(su8'Установить лимит $' .. fmt(v)) end
+								end
+
+								imgui.Spacing()
+								if not MODULE.Main.finka_route_cb then MODULE.Main.finka_route_cb = imgui.new.bool(fk.auto_route == true) end
+								MODULE.Main.finka_route_cb[0] = fk.auto_route == true
+								if scb(su8' Автомаршрут (ближайший бизнес)', MODULE.Main.finka_route_cb) then
+									fk.auto_route = MODULE.Main.finka_route_cb[0]
+									save_settings()
+								end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Сортирует список бизнесов по расстоянию от вас - ближайший маршрут сверху.') end
+
+								imgui.Separator()
+								if imgui.Button(fa.TOGGLE_OFF .. su8' Отключить кастомную финковозку', imgui.ImVec2(-1, btn_h)) then
+									fk.enable = false
+									MODULE.Finkovoz.Window[0] = false
+									MODULE.Finkovoz.scan = nil
+									MODULE.Finkovoz.scan_requested = nil
+									save_settings()
+								end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
+							end
+						end
 					elseif sec == 5 then
 						if not scoreboard_on then
 							imgui.NewLine(); imgui.NewLine()
@@ -14684,7 +17299,7 @@ imgui.OnFrame(
 							MODULE.Update.beta_version
 						)
 						local myVer = tostring(thisScript().version)
-						local closed = (MODULE.Update.beta_closed == true) or (info ~= nil and info.beta_closed == true) or (stableVer ~= '' and betaVer ~= '' and compare_versions(stableVer, betaVer) >= 0)
+						local closed = (MODULE.Update.beta_closed == true) or (info ~= nil and info.beta_closed == true) or (betaVer == '') or (stableVer ~= '' and compare_versions(stableVer, betaVer) >= 0)
 						local is_real_beta = false
 						if settings.general.beta_tester == true and betaVer ~= '' and not closed then
 							if compare_versions(myVer, betaVer) <= 0
@@ -14694,24 +17309,24 @@ imgui.OnFrame(
 						end
 						imgui.CenterText(fa.DOWNLOAD .. su8' Обновления и бета-тестирование ' .. fa.DOWNLOAD)
 						imgui.Separator()
-						imgui.Text(fa.CIRCLE_INFO .. su8' Текущая версия: ' .. su8(thisScript().version))
+						imgui.Text('%s', fa.CIRCLE_INFO .. su8' Текущая версия: ' .. su8(thisScript().version))
 						imgui.SameLine()
 						imgui.Text(fa.CODE .. su8' | Канал: ' .. (is_real_beta and su8'Бета' or su8'Стабильный'))
-						imgui.Text(fa.SHIELD .. su8' Стабильная: ' .. su8(stableVer ~= '' and stableVer or '-'))
+						imgui.Text('%s', fa.SHIELD .. su8' Стабильная: ' .. su8(stableVer ~= '' and stableVer or '-'))
 						if info then
 							local stInfo = UPDATE_STATUS[tostring(info.stable_status or ''):lower()]
 							if stInfo then
 								imgui.SameLine()
 								local r, g, b = stInfo.color:match('{?(%x%x)(%x%x)(%x%x)}?')
 								if r and g and b then
-									imgui.TextColored(imgui.ImVec4(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, 1), '[' .. su8(stInfo.text) .. ']')
+									imgui.TextColored(imgui.ImVec4(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, 1), '%s', '[' .. su8(stInfo.text) .. ']')
 								else
-									imgui.Text('[' .. su8(stInfo.text) .. ']')
+									imgui.Text('%s', '[' .. su8(stInfo.text) .. ']')
 								end
 							end
 						end
 						imgui.SameLine()
-						imgui.Text('   ' .. fa.FLASK .. su8' ЗБТ: ' .. su8(betaVer ~= '' and betaVer or '-'))
+						imgui.Text('%s', '   ' .. fa.FLASK .. su8' ЗБТ: ' .. su8(betaVer ~= '' and betaVer or '-'))
 						imgui.SameLine()
 						if closed then
 							imgui.TextColored(imgui.ImVec4(1, 0.35, 0.35, 1), '[' .. su8'Закрыта' .. ']')
@@ -14734,7 +17349,7 @@ imgui.OnFrame(
 						end
 						imgui.SameLine()
 						if scb(su8' Авто-обновление при запуске##set_updater', MODULE.Main.updater_cb) then
-							settings.general.updater = MODULE.Main.updater_cb[0]; save_settings()
+						settings.general.updater = MODULE.Main.updater_cb[0]; save_settings()
 						end
 						imgui.Separator()
 						if imgui.BeginChild('##update_info', imgui.ImVec2(-1, 115 * dpi), true) then
@@ -14748,7 +17363,7 @@ imgui.OnFrame(
 								local head = is_real_beta
 									and su8'Что нового в бете (' .. su8(betaVer) .. '):'
 									or su8'Что нового в стабильной (' .. su8(stableVer) .. '):'
-								imgui.Text(fa.FILE_LINES .. ' ' .. head)
+								imgui.Text('%s', fa.FILE_LINES .. ' ' .. head)
 								imgui.Separator()
 								local text = is_real_beta and tostring(info.beta_info or '') or tostring(info.stable_info or info.info or '')
 								if text == '' then
@@ -14756,9 +17371,9 @@ imgui.OnFrame(
 								else
 									for line in text:gmatch('[^\r\n]+') do
 										if line:find('^%- ') then
-											imgui.Indent(14 * dpi); imgui.Bullet(); imgui.TextWrapped((line:sub(3))); imgui.Unindent(14 * dpi)
+											imgui.Indent(14 * dpi); imgui.Bullet(); imgui.TextWrapped('%s', (line:sub(3))); imgui.Unindent(14 * dpi)
 										else
-											imgui.Bullet(); imgui.TextWrapped((line))
+											imgui.Bullet(); imgui.TextWrapped('%s', (line))
 										end
 									end
 								end
@@ -14766,19 +17381,20 @@ imgui.OnFrame(
 								imgui.NewLine()
 								imgui.CenterTextDisabled(su8'Нет данных об обновлениях.')
 							end
-							imgui.EndChild()
 						end
+						imgui.EndChild()
 						imgui.Spacing()
 						if settings.general.beta_tester ~= true then
 							imgui.Text(fa.FLASK .. su8' Вход для бета-тестеров:')
+							if not MODULE.Main.beta_input then MODULE.Main.beta_input = imgui.new.char[32]('') end
 							imgui.PushItemWidth(270 * dpi)
 							imgui.InputTextWithHint('##beta_pass', su8'Пароль', MODULE.Main.beta_input, 32, imgui.InputTextFlags.Password)
 							imgui.PopItemWidth()
 							imgui.SameLine()
 							if imgui.Button(fa.KEY .. su8' Активировать', imgui.ImVec2(140 * dpi, 25 * dpi)) then
-								local raw = ffi.string(MODULE.Main.beta_input)
+								local raw = (ffi.string(MODULE.Main.beta_input, 32):match('^[^%z]*') or '')
 								if raw == '' then
-									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Введите пароль бета-тестера.', message_color); play_sound()
+									net_toast('Введите пароль бета-тестера.', { tone = 'warn', title = 'Бета-тест', icon = 'KEY', sound = true })
 								else
 									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Проверка пароля...', message_color)
 									asyncHttpRequest("GET", UPDATE_JSON_URL, {timeout = 5}, function(resp)
@@ -14796,19 +17412,19 @@ imgui.OnFrame(
 											if stored_is_hash then password_ok = (hash_password(raw) == stored) else password_ok = (raw == stored) end
 										end
 										if not stored then
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось проверить пароль: нет данных в Update.json.', message_color); play_sound()
+											net_toast('В Update.json нет данных для проверки пароля.', { tone = 'err', title = 'Бета-тест', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 										elseif password_ok then
 											settings.general.beta_tester = true; save_settings()
 											if MODULE.Main.beta_input then imgui.StrCopy(MODULE.Main.beta_input, '') end
 											MODULE.UpdateInfo.loaded = false
 											load_update_info()
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Доступ бета-тестера активирован! Обо всех багах пишите разработчику.', message_color)
+											notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Доступ бета-тестера активирован. О багах сообщайте разработчику.', message_color)
 											check_update(true)
 										else
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Неверный пароль бета-тестера.', message_color); play_sound()
+											net_toast('Неверный пароль бета-тестера.', { tone = 'err', title = 'Бета-тест', icon = 'KEY', sound = true })
 										end
 									end, function(err)
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка проверки пароля: ' .. tostring(err), message_color); play_sound()
+										net_toast('Не удалось проверить пароль: ' .. tostring(err), { tone = 'err', title = 'Бета-тест', icon = 'WIFI', sound = true })
 									end)
 								end
 							end
@@ -14824,8 +17440,10 @@ imgui.OnFrame(
 							end
 							imgui.Text(fa.SHIELD .. su8' Вы являетесь бета-тестером')
 							imgui.Separator()
-							if imgui.Button(fa.FLASK .. su8' Скачать последнюю сборку', imgui.ImVec2(200 * dpi, 25 * dpi)) then
+							if imgui.Button(fa.FLASK .. su8' Скачать последнюю сборку', imgui.ImVec2(200 * dpi, 25 * dpi)) and not MODULE.Update._manual_fetch then
+								MODULE.Update._manual_fetch = true
 								asyncHttpRequest("GET", UPDATE_JSON_URL, {timeout = 5}, function(resp)
+									MODULE.Update._manual_fetch = false
 									local ok2, info2 = pcall(function() return decodeJson(resp.text or '') end)
 									if not ok2 or type(info2) ~= 'table' then
 										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось получить информацию об обновлениях.', message_color)
@@ -14835,16 +17453,16 @@ imgui.OnFrame(
 									local betaUrl2   = tostring(info2.beta_url or "")
 									local stableVer2 = tostring(info2.stable_version or info2.version or "")
 									local betaVer2   = tostring(info2.beta_version or "")
-									local closed2 = (info2.beta_closed == true) or (betaVer2 ~= "" and stableVer2 ~= "" and compare_versions(stableVer2, betaVer2) >= 0)
+									local closed2 = (info2.beta_closed == true) or (betaVer2 == "") or (stableVer2 ~= "" and compare_versions(stableVer2, betaVer2) >= 0)
 									local targetVer2 = closed2 and stableVer2 or betaVer2
 									if targetVer2 ~= "" and compare_versions(tostring(thisScript().version), targetVer2) >= 0 then
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}У вас уже установлена последняя версия ' .. message_color_hex .. targetVer2 .. '{ffffff}.', message_color)
+										notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Установлена последняя версия ' .. message_color_hex .. targetVer2 .. '{ffffff}.', message_color)
 										play_sound()
 										return
 									end
 									if closed2 then
 										if uUrl2 == "" then
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось получить ссылку на стабильную версию.', message_color)
+											net_toast('В Update.json нет ссылки на стабильную версию.', { tone = 'err', title = 'Обновление', icon = 'LINK_SLASH' })
 											return
 										end
 										MODULE.Update.url     = uUrl2
@@ -14858,7 +17476,7 @@ imgui.OnFrame(
 										MODULE.Update.libs, MODULE.Update.lib_versions = parse_libs_from_json(info2, false)
 									else
 										if betaUrl2 == "" then
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось получить ссылку на бета-версию.', message_color)
+											net_toast('В Update.json нет ссылки на бета-версию.', { tone = 'err', title = 'Обновление', icon = 'LINK_SLASH' })
 											return
 										end
 										MODULE.Update.url     = betaUrl2
@@ -14872,11 +17490,10 @@ imgui.OnFrame(
 										MODULE.Update.libs, MODULE.Update.lib_versions = parse_libs_from_json(info2, true)
 									end
 									MODULE.Update.is_need_update = true
-									MODULE.Update.auto_start_download = true
-									MODULE.Update.popup_opened = false
-									MODULE.Update.Window[0] = true
-									play_sound()
+									MODULE.Update.auto_start_download = not MODULE.Update.downloading
+									MODULE.Update.show_notice(true)
 								end, function(err)
+									MODULE.Update._manual_fetch = false
 									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка запроса версии: ' .. tostring(err), message_color)
 								end)
 							end
@@ -14887,7 +17504,7 @@ imgui.OnFrame(
 								MODULE.UpdateInfo.loaded = false
 								load_update_info()
 								check_update(true)
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы вернулись на стабильный канал обновлений.', message_color)
+								notify('updates', '[' .. CHAT_PREFIX .. '] {ffffff}Вы вернулись на стабильный канал обновлений.', message_color)
 							end
 							imgui.Separator()
 							imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
@@ -14917,9 +17534,8 @@ imgui.OnFrame(
 							end
 							if imgui.Checkbox(su8' Хранить резервные копии##set_backup_data', MODULE.Main.backup_cb) then
 								if MODULE.Main.backup_cb[0] then
-									if bk then bk.set_enabled(true) end
+									if bk and type(bk.set_enabled) == 'function' then pcall(bk.set_enabled, true) end
 									save_settings()
-									print('Резервные копии включены')
 								else
 									MODULE.Main.backup_cb[0] = true
 									MODULE.Main.backup_delete_confirm = true
@@ -14931,13 +17547,16 @@ imgui.OnFrame(
 							imgui.TextDisabled(su8'Копии создаются автоматически при сохранении данных.')
 							imgui.Spacing()
 
-							local bcount, bsize = backup_stats()
+							local bcount, bsize = 0, 0
+							if type(backup_stats) == 'function' then
+								local ok_s, c, s = pcall(backup_stats)
+								if ok_s then bcount, bsize = tonumber(c) or 0, tonumber(s) or 0 end
+							end
 							if bcount > 0 then
-								local sv, su
-								if bk then
-									sv, su = bk.size_parts(bsize)
-								else
-									sv, su = '0', 'KB'
+								local sv, su = '0', 'KB'
+								if bk and type(bk.size_parts) == 'function' then
+									local ok_p, v, u = pcall(bk.size_parts, bsize)
+									if ok_p and v then sv, su = tostring(v), tostring(u or 'KB') end
 								end
 								local size_str = sv .. ' ' .. (su == 'MB' and su8'МБ' or su8'КБ')
 								imgui.Text(fa.FILE_LINES .. su8' Файлов: ' .. tostring(bcount))
@@ -14949,29 +17568,45 @@ imgui.OnFrame(
 
 							imgui.Spacing()
 							local btn_w = (content_w - 2 * st.WindowPadding.x - st.ItemSpacing.x) / 2
-							if backup_off then imgui.PushStyleColor(imgui.Col.Button, gray) end
-							if imgui.Button(fa.FLOPPY_DISK .. su8' Создать копию##backup_now', imgui.ImVec2(btn_w, 25 * dpi)) then
-							if backups_enabled() then
-								local n = bk and bk.all() or 0
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Создано резервных копий: ' .. tostring(n), message_color)
+							local bk_off_tip = su8'Сначала включите хранение копий галочкой выше.'
+							if backup_off then
+								imgui.PushStyleColor(imgui.Col.Text, gray)
+								imgui.PushStyleColor(imgui.Col.Button, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+							end
+							if imgui.Button(fa.FLOPPY_DISK .. su8' Создать копию##backup_now', imgui.ImVec2(btn_w, 25 * dpi)) and not backup_off then
+								local now_c = os.time()
+								local left_cd = (MODULE.Main._bk_manual_at or 0) - now_c
+								if left_cd > 0 then
+									net_toast('Подождите ' .. left_cd .. ' с перед следующей копией.', { tone = 'warn', title = 'Резервные копии', icon = 'CLOCK' })
 								else
-									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сначала включите резервные копии (галочка выше).', message_color)
+									MODULE.Main._bk_manual_at = now_c + 2
+									local ok_b, n = pcall(function() return (bk and bk.all()) or 0 end)
+									if ok_b then
+										net_toast('Создано резервных копий: ' .. tostring(n or 0), { tone = 'ok', title = 'Резервные копии', icon = 'FLOPPY_DISK' })
+									else
+										net_toast('Не удалось создать копии.', { tone = 'err', title = 'Резервные копии', icon = 'TRIANGLE_EXCLAMATION' })
+									end
 								end
 							end
+							if backup_off and imgui.IsItemHovered() then imgui.SetTooltip(bk_off_tip) end
 							imgui.SameLine()
-							if imgui.Button(fa.FOLDER_OPEN .. su8' Открыть папку##backup_open', imgui.ImVec2(btn_w, 25 * dpi)) then
+							if imgui.Button(fa.FOLDER_OPEN .. su8' Открыть папку##backup_open', imgui.ImVec2(btn_w, 25 * dpi)) and not backup_off then
 								local bpath = config_dir .. '/Backup'
 								if not doesDirectoryExist(bpath) then pcall(createDirectory, bpath) end
 								openLink(bpath)
 							end
-							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Открыть папку Backup в проводнике') end
-							if backup_off then imgui.PopStyleColor() end
-
-							if backup_off then imgui.PushStyleColor(imgui.Col.Button, gray) end
-							if imgui.Button(fa.LIST .. su8' Настройки резервного копирования##backup_pick_btn', imgui.ImVec2(-1, 24 * dpi)) then
+							if imgui.IsItemHovered() then
+								imgui.SetTooltip(backup_off and bk_off_tip or su8'Открыть папку Backup в проводнике')
+							end
+							if imgui.Button(fa.LIST .. su8' Настройки резервного копирования##backup_pick_btn', imgui.ImVec2(-1, 24 * dpi)) and not backup_off then
 								MODULE.Main.backup_pick_open = true
 							end
-							if backup_off then imgui.PopStyleColor() end
+							if backup_off then
+								if imgui.IsItemHovered() then imgui.SetTooltip(bk_off_tip) end
+								imgui.PopStyleColor(4)
+							end
 						end
 						imgui.EndChild()
 
@@ -14979,7 +17614,8 @@ imgui.OnFrame(
 						local net = MODULE.Network
 						local net_loaded = type(net) == 'table'
 
-						if imgui.BeginChild('##privacy_block', imgui.ImVec2(content_w, 0), true) then
+						local priv_h = 2 * st.WindowPadding.y + imgui.GetTextLineHeightWithSpacing() + (1 + st.ItemSpacing.y) + 2 * imgui.GetFrameHeightWithSpacing() + 2 * imgui.GetTextLineHeightWithSpacing()
+						if imgui.BeginChild('##privacy_block', imgui.ImVec2(content_w, priv_h), true) then
 							imgui.Text(fa.SHIELD_HALVED .. su8' Приватность и данные')
 							imgui.Separator()
 
@@ -14995,13 +17631,31 @@ imgui.OnFrame(
 							if imgui.Checkbox(su8' Отключить сбор персональных данных##disable_device_data', MODULE.Main.device_data_cb) then
 								settings.general.disable_device_data = MODULE.Main.device_data_cb[0]
 								save_settings()
-								if net_loaded and type(net.set_disabled) == 'function' then
-									pcall(net.set_disabled, settings.general.disable_device_data)
-								end
+								MODULE.Main._device_apply_at = os.time() + 1
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'При отключении не собирается HWID, не работают чат и короны в TAB.') end
 							if not device_off then imgui.PopStyleColor(2) end
-
+							if not MODULE.Main.analytics_cb then MODULE.Main.analytics_cb = imgui.new.bool(settings.general.analytics ~= false) end
+							MODULE.Main.analytics_cb[0] = settings.general.analytics ~= false
+							local an_off = device_off
+							if an_off then
+								imgui.PushStyleColor(imgui.Col.Text, gray)
+								imgui.PushStyleColor(imgui.Col.CheckMark, gray)
+							end
+							if imgui.Checkbox(su8'Отправлять статистику запусков##analytics', MODULE.Main.analytics_cb) then
+								if not an_off then
+									settings.general.analytics = MODULE.Main.analytics_cb[0]
+									save_settings()
+								else
+									MODULE.Main.analytics_cb[0] = settings.general.analytics ~= false
+								end
+							end
+							if an_off then
+								imgui.PopStyleColor(2)
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Сначала включите сбор данных.') end
+							elseif imgui.IsItemHovered() then
+								imgui.SetTooltip(su8'Дополнительный запрос при запуске: архитектура LuaJIT и счётчик запусков.\nНик, HWID, версия, сервер и фракция уходят в обычном обмене и без этой галочки — их отключает только переключатель выше.\nИзменение применится со следующего запуска хелпера.')
+							end
 							if device_off then
 								imgui.TextDisabled(su8'Чат, короны в TAB и статус мессенджера отключены.')
 							else
@@ -15016,28 +17670,58 @@ imgui.OnFrame(
 							imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. su8' Удаление копий##backup_del_confirm')
 						end
 						imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-						if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. su8' Удаление копий##backup_del_confirm', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.AlwaysAutoResize) then
-							imgui.Text(su8'Вы уверены, что хотите удалить все резервные копии?')
-							imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), su8'Это действие необратимо!')
+						local del_cw = 390 * dpi
+						imgui.SetNextWindowSize(imgui.ImVec2(del_cw, 0), imgui.Cond.Always)
+						if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. su8' Удаление копий##backup_del_confirm', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar) then
+							change_dpi()
+							local warn_col = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+							local danger   = imgui.ImVec4(0.55, 0.20, 0.20, 1.0)
+							local danger_h = imgui.ImVec4(0.68, 0.26, 0.26, 1.0)
+							local danger_a = imgui.ImVec4(0.45, 0.16, 0.16, 1.0)
+							imgui.TextColored(warn_col, '%s', (fa.TRIANGLE_EXCLAMATION or '') .. su8' Удалить все резервные копии?')
+							imgui.Spacing()
+							imgui.PushTextWrapPos(imgui.GetCursorPosX() + del_cw - 2 * st.WindowPadding.x)
+							imgui.TextWrapped(su8'Хранение копий будет отключено, а папка Backup удалена со всеми копиями. Сами настройки и данные модулей останутся на месте.')
+							imgui.PopTextWrapPos()
+							local dc, ds = 0, 0
+							if type(backup_stats) == 'function' then
+								local ok_s, c, s = pcall(backup_stats)
+								if ok_s then dc, ds = tonumber(c) or 0, tonumber(s) or 0 end
+							end
+							if dc > 0 then
+								local sv, su = '0', 'KB'
+								if bk and type(bk.size_parts) == 'function' then
+									local ok_p, v, u = pcall(bk.size_parts, ds)
+									if ok_p and v then sv, su = tostring(v), tostring(u or 'KB') end
+								end
+								imgui.Spacing()
+								imgui.Text('%s', (fa.FILE_LINES or '') .. su8' Будет удалено: ' .. tostring(dc) .. su8' файлов (' .. sv .. ' ' .. (su == 'MB' and su8'МБ' or su8'КБ') .. ')')
+							end
 							imgui.Separator()
-							local bw = 150 * dpi
-							if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##backup_del_no', imgui.ImVec2(bw, 25 * dpi)) then
+							local bw = (del_cw - 2 * st.WindowPadding.x - st.ItemSpacing.x) / 2
+							if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##backup_del_no', imgui.ImVec2(bw, 26 * dpi)) then
 								imgui.CloseCurrentPopup()
 							end
 							imgui.SameLine()
-							if imgui.Button(fa.TRASH_CAN .. su8' Удалить##backup_del_yes', imgui.ImVec2(bw, 25 * dpi)) then
-								if bk then bk.set_enabled(false) end
+							imgui.PushStyleColor(imgui.Col.Button, danger)
+							imgui.PushStyleColor(imgui.Col.ButtonHovered, danger_h)
+							imgui.PushStyleColor(imgui.Col.ButtonActive, danger_a)
+							imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+							if imgui.Button(fa.TRASH_CAN .. su8' Удалить##backup_del_yes', imgui.ImVec2(bw, 26 * dpi)) then
+								if bk and type(bk.set_enabled) == 'function' then pcall(bk.set_enabled, false) end
 								if MODULE.Main.backup_cb then MODULE.Main.backup_cb[0] = false end
+								settings.general.backup_enabled = false
 								save_settings()
-								print('Резервные копии отключены, папка Backup удалена')
+								net_toast('Резервные копии отключены, папка Backup удалена.', { tone = 'ok', title = 'Резервные копии', icon = 'TRASH_CAN' })
 								imgui.CloseCurrentPopup()
 							end
+							imgui.PopStyleColor(4)
+							imgui.PopFont()
 							imgui.EndPopup()
 						end
 						if MODULE.Main.backup_pick_open then
 							MODULE.Main.backup_pick_open = false
-							local sel = bk and bk.selection()
-								or { settings = true, helper = true, network = true, modules = true, mods = {} }
+							local sel = bk and bk.selection() or { settings = true, helper = true, network = true, modules = true, mods = {} }
 							MODULE.Main.binc_settings = MODULE.Main.binc_settings or imgui.new.bool(true)
 							MODULE.Main.binc_helper   = MODULE.Main.binc_helper   or imgui.new.bool(true)
 							MODULE.Main.binc_network  = MODULE.Main.binc_network  or imgui.new.bool(true)
@@ -15046,7 +17730,11 @@ imgui.OnFrame(
 							MODULE.Main.binc_helper[0]   = sel.helper
 							MODULE.Main.binc_network[0]  = sel.network
 							MODULE.Main.binc_modules[0]  = sel.modules
-							local keys = backup_module_list()
+							local keys = {}
+							if type(backup_module_list) == 'function' then
+								local ok_k, k = pcall(backup_module_list)
+								if ok_k and type(k) == 'table' then keys = k end
+							end
 							MODULE.Main.backup_pick_keys = keys
 							MODULE.Main.binc_mod = {}
 							for _, k in ipairs(keys) do
@@ -15119,8 +17807,8 @@ imgui.OnFrame(
 										end
 									end
 								end
-								imgui.EndChild()
 							end
+							imgui.EndChild()
 							imgui.Unindent(10 * dpi)
 							imgui.Spacing()
 							imgui.Separator()
@@ -15131,13 +17819,18 @@ imgui.OnFrame(
 									local cb = MODULE.Main.binc_mod[k]
 									mods[k] = cb and cb[0] or true
 								end
-								local on = bk and bk.apply({
-									settings = MODULE.Main.binc_settings[0],
-									helper   = MODULE.Main.binc_helper[0],
-									network  = MODULE.Main.binc_network[0],
-									modules  = MODULE.Main.binc_modules[0],
-									mods = mods,
-								})
+								local on = false
+								if bk and type(bk.apply) == 'function' then
+									local ok_a, res = pcall(bk.apply, {
+										settings = MODULE.Main.binc_settings[0],
+										helper   = MODULE.Main.binc_helper[0],
+										network  = MODULE.Main.binc_network[0],
+										modules  = MODULE.Main.binc_modules[0],
+										mods = mods,
+									})
+									if ok_a then on = (res == true)
+									else net_toast('Не удалось сохранить настройки копирования.', { tone = 'err', title = 'Резервные копии', icon = 'TRIANGLE_EXCLAMATION' }) end
+								end
 								if MODULE.Main.backup_cb then MODULE.Main.backup_cb[0] = (on == true) end
 								save_settings()
 								imgui.CloseCurrentPopup()
@@ -15169,10 +17862,8 @@ imgui.OnFrame(
 								settings.general.disable_device_data = false
 								if MODULE.Main.device_data_cb then MODULE.Main.device_data_cb[0] = false end
 								save_settings()
-								if net_loaded and type(net.set_disabled) == 'function' then
-									pcall(net.set_disabled, false)
-								end
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сбор данных включён. Мессенджер доступен через команду /' .. tostring(settings.general.ahm_cmd or 'ahm') .. '.', message_color)
+								MODULE.Main._device_apply_at = os.time() + 1
+								notify('messenger', '[' .. CHAT_PREFIX .. '] {ffffff}Сбор данных включён. Мессенджер: /' .. tostring(settings.general.ahm_cmd or 'ahm'), message_color)
 							end
 						else
 							imgui.CenterText(fa.COMMENTS .. su8' Мессенджер и сеть ' .. fa.COMMENTS)
@@ -15228,7 +17919,7 @@ imgui.OnFrame(
 									local ok_n, n = pcall(net.get_nick)
 									if ok_n then my_nick = tostring(n or '') end
 								end
-								local view_h = pad_y + line_h + sep_h + 3 * frame_h
+								local view_h = pad_y + line_h + sep_h + 2 * frame_h
 								if imgui.BeginChild('##net_view_block', imgui.ImVec2(content_w, view_h), true) then
 									imgui.Text(fa.PALETTE .. su8' Внешний вид')
 									imgui.Separator()
@@ -15247,14 +17938,6 @@ imgui.OnFrame(
 										pcall(net.save_config, true)
 									end
 									if imgui.IsItemHovered() then imgui.SetTooltip(su8'Выключите, чтобы видеть сообщения простым списком без аватаров.') end
-
-									if not MODULE.Main.net_hidesys_cb then MODULE.Main.net_hidesys_cb = imgui.new.bool(net.hide_system == true) end
-									MODULE.Main.net_hidesys_cb[0] = (net.hide_system == true)
-									if imgui.Checkbox(su8'Скрывать системные сообщения##net_hidesys', MODULE.Main.net_hidesys_cb) then
-										net.hide_system = MODULE.Main.net_hidesys_cb[0]
-										pcall(net.save_config, true)
-									end
-									if imgui.IsItemHovered() then imgui.SetTooltip(su8'Уведомления о мутах, блокировках и очистке истории.') end
 								end
 								imgui.EndChild()
 								if net.show_avatars ~= false then
@@ -15391,7 +18074,7 @@ imgui.OnFrame(
 									end
 									imgui.EndChild()
 								end
-								local server_admin = my_nick ~= '' and type(net.admin_users) == 'table' and net.admin_users[my_nick] == true
+								local server_admin = (type(net.is_admin) == 'function') and net.is_admin() == true or false
 								if server_admin then
 									local admin_h = pad_y + line_h + sep_h + frame_h
 									if imgui.BeginChild('##net_admin_block', imgui.ImVec2(content_w, admin_h), true) then
@@ -15415,26 +18098,72 @@ imgui.OnFrame(
 					elseif sec == 9 then
 						imgui.CenterText(fa.BELL .. su8' Уведомления ' .. fa.BELL)
 						imgui.Separator()
-						imgui.TextWrapped(su8'Выберите, какие сообщения хелпер будет писать в чат. Отключение не влияет на работу функций и звуковые оповещения.')
-						imgui.Separator()
 						settings.notifications = settings.notifications or {}
 						if settings.notifications.chat_mention == nil then settings.notifications.chat_mention = true end
+						local nmode = settings.notifications.mode
+						if nmode ~= 'chat' and nmode ~= 'cards' and nmode ~= 'both' and nmode ~= 'off' then
+							nmode = (settings.notifications.overlay == false) and 'chat' or 'both'
+							settings.notifications.mode = nmode
+						end
+						settings.notifications.overlay = (nmode == 'cards' or nmode == 'both')
+						local n_off = (nmode == 'off')
+						local n_st = imgui.GetStyle()
+						local n_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+						local n_inner = imgui.GetContentRegionAvail().x
+						local n_bw = (n_inner - n_st.ItemSpacing.x) / 2
+						local n_bh = 26 * dpi
+						local NMODES = {
+							{ id = 'chat',  icon = (fa.COMMENT or fa.BELL),       label = 'Только чат',    col = imgui.ImVec4(0.16, 0.42, 0.80, 1), desc = 'Сообщения пишутся только в игровой чат.' },
+							{ id = 'cards', icon = (fa.CLONE or fa.BELL),         label = 'Только пузыри', col = imgui.ImVec4(0.20, 0.55, 0.45, 1), desc = 'Только карточки в правом верхнем углу.' },
+							{ id = 'both',  icon = (fa.LAYER_GROUP or fa.BELL),   label = 'Чат и пузыри',  col = imgui.ImVec4(0.45, 0.35, 0.80, 1), desc = 'Игровой чат и всплывающие карточки одновременно.' },
+							{ id = 'off',   icon = (fa.BELL_SLASH or fa.BELL),    label = 'Отключить',     col = imgui.ImVec4(0.55, 0.20, 0.20, 1), desc = 'Уведомления не выводятся вообще. Работа функций не меняется.' },
+						}
+						imgui.Text((fa.SLIDERS or fa.GEAR or fa.BELL) .. su8' Способ вывода:')
+						for i, m in ipairs(NMODES) do
+							if i % 2 == 0 then imgui.SameLine() end
+							local active = (nmode == m.id)
+							if active then
+								imgui.PushStyleColor(imgui.Col.Button, m.col)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, m.col.x * 1.25), math.min(1, m.col.y * 1.25), math.min(1, m.col.z * 1.25), 1))
+								imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(m.col.x * 0.8, m.col.y * 0.8, m.col.z * 0.8, 1))
+								imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+							end
+							if imgui.Button(m.icon .. ' ' .. su8(m.label) .. '##notif_mode_' .. m.id, imgui.ImVec2(n_bw, n_bh)) then
+								if nmode ~= m.id then
+									settings.notifications.mode = m.id
+									settings.notifications.overlay = (m.id == 'cards' or m.id == 'both')
+									save_settings()
+									local N = MODULE.Notify
+									if (m.id == 'chat' or m.id == 'off') and type(N) == 'table' and type(N.clear) == 'function' then N.clear() end
+								end
+							end
+							if active then imgui.PopStyleColor(4) end
+							if imgui.IsItemHovered() then imgui.SetTooltip(su8(m.desc)) end
+						end
+						local cur_desc = ''
+						for _, m in ipairs(NMODES) do if m.id == nmode then cur_desc = m.desc end end
+						imgui.TextDisabled(su8(cur_desc))
+						imgui.Separator()
 						MODULE.Main.notif_cb = MODULE.Main.notif_cb or {}
 						local function ncb(key, label, tip)
 							local cb = MODULE.Main.notif_cb[key]
 							if not cb then cb = imgui.new.bool(true); MODULE.Main.notif_cb[key] = cb end
 							cb[0] = settings.notifications[key] ~= false
-							local off = not cb[0]
+							local off = (not cb[0]) or n_off
 							if off then
-								imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
-								imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+								imgui.PushStyleColor(imgui.Col.Text, n_gray)
+								imgui.PushStyleColor(imgui.Col.CheckMark, n_gray)
 							end
 							if imgui.Checkbox(su8(label) .. '##notif_' .. key, cb) then
-								settings.notifications[key] = cb[0]
-								save_settings()
+								if not n_off then
+									settings.notifications[key] = cb[0]
+									save_settings()
+								end
 							end
 							if off then imgui.PopStyleColor(2) end
-							if tip and imgui.IsItemHovered() then imgui.SetTooltip(su8(tip)) end
+							if imgui.IsItemHovered() then
+								imgui.SetTooltip(su8(n_off and 'Сначала выберите способ вывода выше.' or (tip or '')))
+							end
 						end
 						local mode = get_fraction_mode()
 						local is_police = mode == 'police'
@@ -15449,89 +18178,194 @@ imgui.OnFrame(
 						local is_radio = mode ~= 'none' and mode ~= 'ghetto' and mode ~= 'mafia'
 						imgui.Columns(2, '##notif_cols', false)
 						imgui.Text(fa.GEAR .. su8' Система')
-						ncb('hotkeys', 'Создание хоткеев', 'Сообщение о привязке команды к клавише.')
-						ncb('updates', 'Обновления хелпера', 'Сообщения о новой версии и статусе обновления.')
-						ncb('libs', 'Загрузка библиотек', 'Сообщение о загрузке библиотек и необходимости перезапуска.')
-						ncb('vehicle_config', 'Обновление конфига т/c', 'Сообщение, если модель т/с не найдена и конфиг обновляется.')
-						ncb('saves', 'Сохранение настроек', 'Сообщения о сохранении настроек модулей.')
+						ncb('hotkeys', 'Привязка клавиш', 'Уведомление о привязке команды к клавише.')
+						ncb('updates', 'Обновления хелпера', 'Новая версия, статус обновления и ход установки.')
+						ncb('libs', 'Загрузка библиотек', 'Загрузка библиотек и необходимость перезапуска.')
+						ncb('messenger', 'Мессенджер', 'Муты, блокировки, очистка истории, ошибки синхронизации и отправки.')
+						ncb('saves', 'Сохранение настроек', 'Сохранение настроек и данных модулей, обновление конфига т/с. Самый частый источник уведомлений.')
 						imgui.Spacing()
 						imgui.Text(fa.USERS .. su8' Фракции')
-						ncb('fraction', 'Смена фракции и тег', 'Сообщения о смене фракции, присвоении тега и очистке старых команд.')
+						ncb('fraction', 'Смена фракции и тег', 'Смена фракции, присвоение тега, очистка старых команд.')
 						if is_mj then
 							imgui.Spacing()
 							imgui.Text(fa.USER_SHIELD .. su8' Полиция и ФБР')
 							ncb('wanted', 'Розыск и коррупция', 'Предупреждение о снятии розыска и возможной коррупции.')
-							ncb('auto_wanted', 'AutoWANTED', 'Уведомление об обнаружении преступника рядом.')
-							ncb('auto_su', 'Авто /su за нападение', 'Сообщения о выдаче или запросе розыска после нападения.')
-							ncb('grp_hints', 'Подсказки по завалам', 'Сообщения в чат при подборе, выбросе и установке обломков на ГРП.')
-						end
-						if is_prison then
-							imgui.Spacing()
-							imgui.Text(fa.BUILDING .. su8' Тюрьма')
-							ncb('prison_smart_systems', 'Умные системы', 'Загрузка RPTP и сообщения о готовности команд.')
-						end
-						imgui.NextColumn()
-						if is_army then
-							imgui.Spacing()
-							imgui.Text(fa.SHIELD_HALVED .. su8' Армия')
-							ncb('radio', 'Рация организации', 'Оповещения о действиях с тегами и частотами.')
+							ncb('auto_wanted', 'AutoWANTED', 'Обнаружен преступник рядом с вами.')
+							ncb('auto_su', 'Авто /su за нападение', 'Выдача или запрос розыска после нападения на вас.')
+							ncb('grp_hints', 'Подсказки по завалам', 'Подбор, выброс и установка обломков на ГРП.')
 						end
 						if is_med then
+							imgui.Spacing()
 							imgui.Text(fa.HOSPITAL .. su8' Больница')
-							ncb('hospital', 'Вызов врача', 'Пациент вызывает врача в холл больницы.')
-							ncb('hospital_calls', 'Вызовы о пострадавших', 'Вызовы с городом и координатами.')
+							ncb('hospital', 'Лечение пациентов', 'Запрос лечения и истечение времени на него.')
+							ncb('hospital_calls', 'Вызовы о пострадавших', 'Вызов с городом, районом и суммой оплаты.')
 						end
 						if is_smi then
 							imgui.Spacing()
 							imgui.Text(fa.NEWSPAPER .. su8' СМИ')
-							ncb('smi_ads', 'Новые объявления', 'Уведомление о новом объявлении от игрока.')
-							ncb('smi_busy', 'Объявление занято', 'Сообщение, если объявление уже редактирует другой игрок.')
+							ncb('smi_ads', 'Новые объявления', 'Поступило новое объявление от игрока.')
+							ncb('smi_busy', 'Объявление занято', 'Объявление уже редактирует другой игрок.')
 						end
 						if is_ins then
 							imgui.Spacing()
 							imgui.Text(fa.FILE_SIGNATURE .. su8' Страховая компания')
-							ncb('insurance', 'Заявления на страхование', 'Уведомление о заявлении на страхование имущества.')
+							ncb('insurance', 'Заявления на страхование', 'Игрок подал заявление на страхование имущества.')
 						end
-						if is_mj then
-							imgui.Spacing()
+						imgui.NextColumn()
+						if is_mj or is_prison then
 							imgui.Text(fa.STAR .. su8' Smart-системы')
-							ncb('mj_smart_systems', 'Умные системы', 'Загрузка SmartUK, PDD и сообщения о готовности команд.')
-						end
-						if is_radio and not is_army then
+							if is_prison then
+								ncb('prison_smart_systems', 'Умные системы', 'Загрузка RPTP и готовность команд.')
+							else
+								ncb('mj_smart_systems', 'Умные системы', 'Загрузка SmartUK и SmartPDD, готовность команд.')
+							end
 							imgui.Spacing()
-							imgui.Text(fa.WALKIE_TALKIE .. su8' Рация организации')
-							ncb('radio', 'Рация департамента', 'Оповещения о действиях с тегами и частотами.')
 						end
+						if is_radio then
+							imgui.Text(fa.WALKIE_TALKIE .. su8' Рация')
+							ncb('radio', is_army and 'Рация организации' or 'Рация департамента', 'Действия с тегами и частотами рации.')
+							imgui.Spacing()
+						end
+						imgui.Text(fa.WAND_MAGIC_SPARKLES .. su8' Автоматизация')
+						ncb('cruise', 'Круиз-контроль', 'Авто-старт, препятствия, перестроение маршрута, остановка.')
+						ncb('auto_features', 'Авто-фичи', 'Домкрат, авто-инвайт, маска, авто-увольнение и другие авто-действия.')
+						ncb('docs', 'Авто-документы', 'Приём документов и RP-проверка игрока.')
+						ncb('edgo', 'Пробив ЭБГО', 'Запуск пробива, результат поиска организации, история имён.')
 						if is_lc then
-							imgui.Spacing()
-							imgui.Text(fa.WALKIE_TALKIE .. su8' Автошкола')
-							ncb('driving_school', 'Автошкола: заработок', 'Сообщения о заработке за ремонт дорожных знаков.')
+							ncb('driving_school', 'Автошкола: заработок', 'Заработок за ремонт и установку дорожных знаков.')
 						end
 						imgui.Spacing()
-						ncb('cruise', 'Круиз-контроль', 'Авто-старт, препятствия, перестроение маршрута и потеря контроля.')
-						ncb('auto_features', 'Авто-фичи', 'Домкрат и другие автоматические действия.')
-						ncb('auto_mask', 'Авто-маска', 'Сообщение о надевании новой маски.')
-						ncb('docs', 'Авто-документы', 'Принятие документов и RP-проверка игрока.')
-						ncb('chat_mention', 'Упоминания в чате игры', 'Сообщение в чат, когда вас упоминают через @ник, @ID или @all в игровом чате.')
-						ncb('messenger_mention', 'Упоминания в мессенджере', 'Звук и сообщение, когда вас упоминают через @ в мессенджере.')
+						imgui.Text(fa.BELL .. su8' Упоминания')
+						ncb('chat_mention', 'В чате игры', 'Вас упомянули через @ник, @ID или @all в игровом чате.')
+						ncb('messenger_mention', 'В мессенджере', 'Вас упомянули через @ в мессенджере.')
 						imgui.Columns(1)
-						imgui.Separator()
-						if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить настройки уведомлений', imgui.ImVec2(-1, 25 * dpi)) then
-							save_settings()
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Настройки уведомлений сохранены.', message_color)
-						end					
 					elseif sec == 10 then
+						settings.sound = settings.sound or {}
+						if settings.sound.enabled == nil then settings.sound.enabled = true end
+						settings.sound.volume = math.max(0, math.min(100, math.floor(tonumber(settings.sound.volume) or 100)))
+						local snd_on = settings.sound.enabled ~= false
+						local snd_st = imgui.GetStyle()
+						local snd_light = (settings.ui.theme == 2)
+						local snd_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+						local snd_accent = snd_light and imgui.ImVec4(0.09, 0.42, 0.78, 1) or imgui.ImVec4(0.30, 0.80, 1.00, 1)
+						local snd_ico = snd_on and (fa.VOLUME_HIGH or fa.BELL) or (fa.VOLUME_XMARK or fa.BELL_SLASH or fa.BELL)
+						local snd_w = imgui.GetContentRegionAvail().x
+						local snd_line = imgui.GetTextLineHeightWithSpacing()
+						local snd_frame = imgui.GetFrameHeightWithSpacing()
+						local snd_sep = 1 + snd_st.ItemSpacing.y
+						local snd_pad = 2 * snd_st.WindowPadding.y
+						local snd_btn_h = 24 * dpi
+						imgui.CenterText(snd_ico .. su8' Звук ' .. snd_ico)
+						imgui.Separator()
+						local snd_block_h = snd_pad + snd_line + snd_sep + snd_frame + snd_frame + snd_frame + snd_btn_h + snd_st.ItemSpacing.y + 2 * dpi
+						if imgui.BeginChild('##sound_block', imgui.ImVec2(snd_w, snd_block_h), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
+							imgui.Text(snd_ico .. su8' Звуковые уведомления')
+							imgui.Separator()
+							if not MODULE.Main.sound_cb then MODULE.Main.sound_cb = imgui.new.bool(snd_on) end
+							MODULE.Main.sound_cb[0] = snd_on
+							if not snd_on then
+								imgui.PushStyleColor(imgui.Col.Text, snd_gray)
+								imgui.PushStyleColor(imgui.Col.CheckMark, snd_gray)
+							end
+							if imgui.Checkbox(su8' Воспроизводить звук##sound_master', MODULE.Main.sound_cb) then
+								settings.sound.enabled = MODULE.Main.sound_cb[0]
+								save_settings()
+							end
+							if not snd_on then imgui.PopStyleColor(2) end
+							if imgui.IsItemHovered() then
+								imgui.SetTooltip(su8'Общий выключатель звука хелпера.\nРабота функций и сообщения в чате не меняются.')
+							end
+							if not snd_on then
+								imgui.PushStyleColor(imgui.Col.Text, snd_gray)
+								imgui.PushStyleColor(imgui.Col.SliderGrab, snd_gray)
+								imgui.PushStyleColor(imgui.Col.FrameBg, snd_gray)
+							end
+							imgui.AlignTextToFramePadding()
+							imgui.Text((fa.SLIDERS or fa.GEAR) .. su8' Громкость:')
+							imgui.SameLine()
+							local vol_txt = snd_on and (tostring(settings.sound.volume) .. '%') or su8'выкл'
+							imgui.SetCursorPosX(imgui.GetWindowContentRegionMax().x - imgui.CalcTextSize(vol_txt).x)
+							imgui.TextColored(snd_on and snd_accent or snd_gray, '%s', vol_txt)
+							if not MODULE.Main.sound_vol then MODULE.Main.sound_vol = imgui.new.int(settings.sound.volume) end
+							MODULE.Main.sound_vol[0] = settings.sound.volume
+							imgui.PushItemWidth(-1)
+							if imgui.SliderInt('##sound_volume', MODULE.Main.sound_vol, 0, 100, '%d%%') then
+								settings.sound.volume = MODULE.Main.sound_vol[0]
+								save_settings()
+							end
+							imgui.PopItemWidth()
+							if not snd_on then
+								imgui.PopStyleColor(3)
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Сначала включите звуковые уведомления.') end
+							end
+							local snd_inner = imgui.GetWindowContentRegionMax().x - imgui.GetWindowContentRegionMin().x
+							local snd_pw = (snd_inner - 3 * snd_st.ItemSpacing.x) / 4
+							for i, v in ipairs({ 25, 50, 75, 100 }) do
+								if i > 1 then imgui.SameLine() end
+								local active = snd_on and settings.sound.volume == v
+								if active then
+									imgui.PushStyleColor(imgui.Col.Button, snd_accent)
+									imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+								elseif not snd_on then
+									imgui.PushStyleColor(imgui.Col.Button, snd_gray)
+									imgui.PushStyleColor(imgui.Col.Text, snd_gray)
+								end
+								if imgui.Button(tostring(v) .. '%##sound_preset_' .. v, imgui.ImVec2(snd_pw, snd_btn_h)) then
+									if snd_on then
+										settings.sound.volume = v
+										if MODULE.Main.sound_vol then MODULE.Main.sound_vol[0] = v end
+										save_settings()
+									end
+								end
+								if active or not snd_on then imgui.PopStyleColor(2) end
+							end
+						end
+						imgui.EndChild()
+						imgui.Spacing()
+						local can_test = snd_on and settings.sound.volume > 0
+						if not can_test then
+							imgui.PushStyleColor(imgui.Col.Text, snd_gray)
+							imgui.PushStyleColor(imgui.Col.Button, snd_gray)
+							imgui.PushStyleColor(imgui.Col.ButtonHovered, snd_gray)
+							imgui.PushStyleColor(imgui.Col.ButtonActive, snd_gray)
+						end
+						if imgui.Button((fa.PLAY or fa.BELL) .. su8' Проверить звук', imgui.ImVec2(-1, 25 * dpi)) then
+							if can_test and type(play_sound) == 'function' then play_sound() end
+						end
+						if not can_test then
+							imgui.PopStyleColor(4)
+							if imgui.IsItemHovered() then
+								imgui.SetTooltip(su8(snd_on and 'Громкость на нуле.' or 'Сначала включите звуковые уведомления.'))
+							end
+						elseif imgui.IsItemHovered() then
+							imgui.SetTooltip(su8'Проиграть звук уведомления с текущей громкостью.')
+						end
+					elseif sec == 11 then
 						if MODULE.Main.report_attach_log == nil then MODULE.Main.report_attach_log = true end
 						local net = MODULE.Network
+						local net_loaded = type(net) == 'table'
 						local net_enabled = not settings.general.disable_device_data
-						
-						if net_enabled and net and net.session ~= '' and not MODULE.Main._report_hist_loaded then
+						local dpi = settings.ui.dpi
+						local st = imgui.GetStyle()
+						local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+						local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+						local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+						local red = imgui.ImVec4(0.95, 0.35, 0.35, 1.0)
+						local REPORT_COOLDOWN = 60
+
+						if MODULE.Main.report_sending and MODULE.Main.report_send_started_at and (os.time() - MODULE.Main.report_send_started_at) > 30 then
+							MODULE.Main.report_sending = false
+							MODULE.Main.report_send_started_at = nil
+							net_toast('Отправка репорта зависла и отменена. Попробуйте ещё раз.', { tone = 'warn', title = 'Репорт', icon = 'HOURGLASS_END' })
+						end
+
+						if net_enabled and net_loaded and net.session ~= '' and not MODULE.Main._report_hist_loaded then
 							MODULE.Main._report_hist_loaded = true
 							if type(net.fetch_reports) == 'function' then
 								net.fetch_reports(function(list) MODULE.Main.report_history = list end)
 							end
 						end
-						
+
 						imgui.CenterText(fa.HEADSET .. su8' Поддержка и ссылки ' .. fa.HEADSET)
 						imgui.Separator()
 						imgui.Columns(2, '##support_cols', false)
@@ -15560,44 +18394,97 @@ imgui.OnFrame(
 
 						if not net_enabled then
 							imgui.Spacing()
-							imgui.TextColored(imgui.ImVec4(1.0, 0.4, 0.4, 1.0), fa.TRIANGLE_EXCLAMATION .. su8' Отправка репортов недоступна.')
+							imgui.TextColored(red, fa.TRIANGLE_EXCLAMATION .. su8' Отправка репортов недоступна.')
 							imgui.TextWrapped(su8'Сбор данных об устройстве отключён в настройках. Включите его в разделе "Данные", чтобы отправлять репорты напрямую разработчику.')
+							imgui.Spacing()
+						elseif not net_loaded then
+							imgui.Spacing()
+							imgui.TextColored(red, fa.TRIANGLE_EXCLAMATION .. su8' Библиотека мессенджера не загружена - репорты недоступны.')
 							imgui.Spacing()
 						else
 							if not MODULE.Main.report_buf_problem then MODULE.Main.report_buf_problem = imgui.new.char[2048]('') end
 							if not MODULE.Main.report_buf_actions then MODULE.Main.report_buf_actions = imgui.new.char[2048]('') end
-							
-							imgui.Text(su8'Описание проблемы:')
+							local problem_raw = ffi.string(MODULE.Main.report_buf_problem)
+							local actions_raw = ffi.string(MODULE.Main.report_buf_actions)
+							local problem_trim = problem_raw:match('^%s*(.-)%s*$') or ''
+							local actions_trim = actions_raw:match('^%s*(.-)%s*$') or ''
+
+							imgui.Text(fa.FILE_LINES .. su8' Описание проблемы:')
+							imgui.SameLine()
+							if #problem_raw > 1900 then
+								imgui.TextColored(red, #problem_raw .. '/2048')
+							else
+								imgui.TextDisabled(#problem_raw .. '/2048')
+							end
 							imgui.PushItemWidth(-1)
-							imgui.InputTextMultiline('##report_problem', MODULE.Main.report_buf_problem, 2048, imgui.ImVec2(-1, 80 * settings.ui.dpi))
+							imgui.InputTextMultiline('##report_problem', MODULE.Main.report_buf_problem, 2048, imgui.ImVec2(-1, 80 * dpi))
 							imgui.PopItemWidth()
-							
-							imgui.Text(su8'Действия до ошибки:')
+
+							imgui.Text(fa.LIST .. su8' Действия до ошибки:')
+							imgui.SameLine()
+							imgui.TextDisabled(#actions_raw .. '/2048')
 							imgui.PushItemWidth(-1)
-							imgui.InputTextMultiline('##report_actions', MODULE.Main.report_buf_actions, 2048, imgui.ImVec2(-1, 60 * settings.ui.dpi))
+							imgui.InputTextMultiline('##report_actions', MODULE.Main.report_buf_actions, 2048, imgui.ImVec2(-1, 60 * dpi))
 							imgui.PopItemWidth()
-													
-							if not MODULE.Main.report_attach_log_cb then MODULE.Main.report_attach_log_cb = imgui.new.bool(true) end
+
+							if not MODULE.Main.report_attach_log_cb then
+								MODULE.Main.report_attach_log_cb = imgui.new.bool(MODULE.Main.report_attach_log ~= false)
+							end
 							if imgui.Checkbox(su8'Прикрепить moonloader.log (последние 64 КБ)##report_log', MODULE.Main.report_attach_log_cb) then
 								MODULE.Main.report_attach_log = MODULE.Main.report_attach_log_cb[0]
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Поможет быстрее найти причину ошибки. Лог отправляется только с вашим репортом.') end
-							
-							if imgui.Button(fa.PAPER_PLANE .. su8' Отправить репорт разработчику', imgui.ImVec2(-1, 30 * dpi)) then
-								local problem_text = ffi.string(MODULE.Main.report_buf_problem)
-								local actions_text = ffi.string(MODULE.Main.report_buf_actions)
-								
-								if #problem_text:match("^%s*(.-)%s*$") < 10 then
-									sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Опишите проблему подробнее (минимум 10 символов).', message_color)
-								else
+
+							local sending = MODULE.Main.report_sending == true
+							local cd_left = math.max(0, (MODULE.Main.report_last_send or 0) + REPORT_COOLDOWN - os.time())
+							local too_short = #problem_trim < 10
+							local can_send = (not sending) and (cd_left == 0) and (not too_short)
+							local half_w = (imgui.GetContentRegionAvail().x - st.ItemSpacing.x) / 2
+							local has_text = (#problem_raw + #actions_raw) > 0
+
+							if not has_text then
+								imgui.PushStyleColor(imgui.Col.Text, gray)
+								imgui.PushStyleColor(imgui.Col.Button, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+							end
+							if imgui.Button(fa.TRASH_CAN .. su8' Очистить##report_clear', imgui.ImVec2(half_w, 30 * dpi)) then
+								if has_text then
+									ffi.fill(MODULE.Main.report_buf_problem, 2048, 0)
+									ffi.fill(MODULE.Main.report_buf_actions, 2048, 0)
+								end
+							end
+							if not has_text then imgui.PopStyleColor(4) end
+							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Очистить оба поля формы.') end
+							imgui.SameLine()
+
+							local send_label
+							if sending then
+								send_label = fa.HOURGLASS_HALF .. su8' Отправка...'
+							elseif cd_left > 0 then
+								send_label = fa.CLOCK .. su8(' Подождать ' .. cd_left .. ' с')
+							else
+								send_label = fa.PAPER_PLANE .. su8' Отправить репорт'
+							end
+							if not can_send then
+								imgui.PushStyleColor(imgui.Col.Text, gray)
+								imgui.PushStyleColor(imgui.Col.Button, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+								imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+							end
+							if imgui.Button(send_label .. '##report_send', imgui.ImVec2(half_w, 30 * dpi)) then
+								if can_send then
 									local report_data = {
 										kind = 'support',
 										version = thisScript().version,
 										channel = settings.general.beta_tester and 'beta' or 'stable',
 										server = tonumber(getServerNumber()) or 1,
-										nick = modules.player.data and modules.player.data.nick or '-',
-										problem = problem_text,
-										actions = actions_text
+										nick = (modules.player.data and modules.player.data.nick) or '-',
+										mode = get_fraction_mode(),
+										fraction = (modules.player.data and modules.player.data.fraction) or '-',
+										device = IS_MOBILE and 'mobile' or 'pc',
+										problem = problem_trim,
+										actions = actions_trim,
 									}
 									local log_text = ''
 									if MODULE.Main.report_attach_log then
@@ -15611,68 +18498,86 @@ imgui.OnFrame(
 												f:close()
 											end
 										end)
-										if MODULE.Network and type(MODULE.Network.to_utf8) == 'function' then 
-											log_text = MODULE.Network.to_utf8(log_text) 
+										if type(net.to_utf8) == 'function' then
+											log_text = net.to_utf8(log_text)
 										end
 										report_data.log = log_text
 									end
-
-									local net_local = MODULE.Network
-									if not net_local or type(net_local.send_report) ~= 'function' then
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Мессенджер отключён, репорт не отправлен.', message_color)
-									elseif MODULE.Main.report_sending then
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Репорт уже отправляется...', message_color)
+									if type(net.send_report) ~= 'function' then
+										net_toast('Мессенджер не готов - репорт не отправлен.', { tone = 'err', title = 'Репорт', icon = 'COMMENTS' })
 									else
 										MODULE.Main.report_sending = true
+										MODULE.Main.report_send_started_at = os.time()
 										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Отправка репорта...', message_color)
-										net_local.send_report(report_data, function(ok, data)
+										net.send_report(report_data, function(ok, data)
 											MODULE.Main.report_sending = false
+											MODULE.Main.report_send_started_at = nil
 											if ok then
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Репорт успешно отправлен! Разработчик получит уведомление.', message_color)
+												MODULE.Main.report_last_send = os.time()
+												net_toast('Репорт отправлен. Разработчик получит уведомление.', { tone = 'ok', title = 'Репорт', icon = 'PAPER_PLANE' })
 												ffi.fill(MODULE.Main.report_buf_problem, 2048, 0)
 												ffi.fill(MODULE.Main.report_buf_actions, 2048, 0)
-												if type(net_local.fetch_reports) == 'function' then
-													net_local.fetch_reports(function(list) MODULE.Main.report_history = list end)
+												if type(net.fetch_reports) == 'function' then
+													net.fetch_reports(function(list) MODULE.Main.report_history = list end)
 												end
 											else
-												local err_map = { 
-													rate_limit = 'слишком часто', 
-													unauthorized = 'сессия устарела', 
-													too_short = 'слишком короткое описание', 
-													database_error = 'ошибка базы данных', 
-													invalid_server = 'неверный сервер' 
+												local err_map = {
+													rate_limit = 'слишком часто',
+													unauthorized = 'сессия устарела',
+													too_short = 'слишком короткое описание',
+													database_error = 'ошибка базы данных',
+													invalid_server = 'неверный сервер',
 												}
-												local reason = type(data) == 'table' and data.error and (' Причина: ' .. (err_map[tostring(data.error)] or tostring(data.error))) or ''
-												sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка отправки репорта.' .. reason .. ' Попробуйте позже или напишите в VK/Discord.', message_color)
+												local err_key = type(data) == 'table' and tostring(data.error or '') or ''
+												local reason = err_key ~= '' and (' Причина: ' .. (err_map[err_key] or err_key)) or ''
+												if err_key == 'rate_limit' then MODULE.Main.report_last_send = os.time() end
+												net_toast('Репорт не отправлен.' .. reason, { tone = 'err', title = 'Репорт', icon = 'TRIANGLE_EXCLAMATION', ttl = 10 })
 											end
 										end)
 									end
 								end
 							end
-							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отправляет репорт напрямую разработчику через сервер') end
-							
+							if not can_send then
+								imgui.PopStyleColor(4)
+								if imgui.IsItemHovered() then
+									if sending then
+										imgui.SetTooltip(su8'Дождитесь завершения текущей отправки.')
+									elseif cd_left > 0 then
+										imgui.SetTooltip(su8('Повторная отправка доступна через ' .. cd_left .. ' сек.'))
+									else
+										imgui.SetTooltip(su8'Опишите проблему подробнее (минимум 10 символов).')
+									end
+								end
+							else
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отправляет репорт напрямую разработчику через сервер.') end
+							end
+
 							if MODULE.Main.report_history and #MODULE.Main.report_history > 0 then
 								imgui.Separator()
 								imgui.TextDisabled(su8'Последние репорты:')
-								if imgui.SmallButton(su8'Обновить##refresh_reports') then
-									if net and type(net.fetch_reports) == 'function' then
+								imgui.SameLine()
+								if imgui.SmallButton(fa.ARROWS_ROTATE .. su8'##refresh_reports') then
+									if type(net.fetch_reports) == 'function' then
 										net.fetch_reports(function(list) MODULE.Main.report_history = list end)
 									end
 								end
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Обновить список репортов.') end
+								local STATUS_COL = { new = orange, read = green, closed = gray }
 								for i = 1, math.min(5, #MODULE.Main.report_history) do
 									local rep = MODULE.Main.report_history[i]
 									if type(rep) == 'table' then
-										local status = ({new='Новый',read='Прочитан',closed='Закрыт'})[tostring(rep.status or 'new')] or tostring(rep.status or 'new')
+										local st_key = tostring(rep.status or 'new')
+										local status = ({ new = 'Новый', read = 'Прочитан', closed = 'Закрыт' })[st_key] or st_key
 										local label = '#' .. tostring(rep.id or '?') .. ' · ' .. status .. ' · ' .. tostring(rep.created_at or ''):sub(1, 16)
-										imgui.TextDisabled(su8(label))
+										imgui.TextColored(STATUS_COL[st_key] or gray, su8(label))
 									end
 								end
 							end
-							
-							if net and type(net.is_admin) == 'function' and net.is_admin() then
+
+							if type(net.is_admin) == 'function' and net.is_admin() and type(net.fetch_admin_reports) == 'function' then
 								imgui.Separator()
 								imgui.TextDisabled(su8'Модерация репортов:')
-								if imgui.SmallButton(su8'Загрузить репорты##admin_reports') then
+								if imgui.SmallButton(fa.DOWNLOAD .. su8' Загрузить репорты##admin_reports') then
 									net.fetch_admin_reports(function(list) MODULE.Main.admin_reports_list = list end)
 								end
 								if MODULE.Main.admin_reports_list and #MODULE.Main.admin_reports_list > 0 then
@@ -15680,14 +18585,17 @@ imgui.OnFrame(
 										local rep = MODULE.Main.admin_reports_list[i]
 										if type(rep) == 'table' then
 											local kind_ru = (rep.kind == 'message') and 'Сообщение' or 'Поддержка'
-											local status_ru = ({new='Новый',read='Прочитан',closed='Закрыт'})[tostring(rep.status or 'new')] or tostring(rep.status or 'new')
+											local st_key = tostring(rep.status or 'new')
+											local status_ru = ({ new = 'Новый', read = 'Прочитан', closed = 'Закрыт' })[st_key] or st_key
 											local line = '#' .. tostring(rep.id or '?') .. ' [' .. kind_ru .. '] ' .. tostring(rep.nick or '') .. ' · ' .. status_ru
 											imgui.TextDisabled(su8(line))
-											if tostring(rep.status or 'new') ~= 'closed' then
+											if st_key ~= 'closed' and type(net.set_report_status) == 'function' then
 												imgui.SameLine()
-												if imgui.SmallButton(su8'Закрыть##rep_close_' .. tostring(rep.id)) then
+												if imgui.SmallButton(fa.CIRCLE_CHECK .. su8'##rep_close_' .. tostring(rep.id)) then
 													net.set_report_status(rep.id, 'closed')
+													net.fetch_admin_reports(function(list) MODULE.Main.admin_reports_list = list end)
 												end
+												if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть репорт.') end
 											end
 										end
 									end
@@ -15804,7 +18712,7 @@ imgui.OnFrame(
 					if imgui.Button(fa.CIRCLE_PLUS .. su8' Создать аккаунт', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
 						local n = #MODULE.Accounts.list + 1
 						local new_name = ('Аккаунт ' .. n):sub(1, 24)
-						while is_account_name_taken(new_name, nil) do
+						while is_account_name_taken(new_name, nil) or is_account_name_reserved(new_name) do
 							n = n + 1
 							new_name = 'Аккаунт ' .. n
 						end
@@ -15814,7 +18722,7 @@ imgui.OnFrame(
 						})
 						wipe_account_folder(new_name)
 						save_module('accounts')
-						MODULE.Accounts.edit_index = n
+						MODULE.Accounts.edit_index = #MODULE.Accounts.list
 						imgui.StrCopy(MODULE.Accounts.name_buf, su8(new_name))
 						imgui.StrCopy(MODULE.Accounts.server_buf, su8('Arizona'))
 						MODULE.Accounts.edit_open = true
@@ -15853,22 +18761,29 @@ imgui.OnFrame(
 								local sv = (u8:decode(ffi.string(MODULE.Accounts.server_buf)) or ""):gsub('^%s+', ''):gsub('%s+$', ''):sub(1, 12)
 								if nm ~= '' and nm ~= acc.name then
 									if is_account_name_taken(nm, i) then
-										sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Аккаунт с названием "' .. nm .. '" уже существует!', message_color)
+										net_toast('Аккаунт «' .. nm .. '» уже существует.', { tone = 'warn', title = 'Аккаунты', icon = 'USER', sound = true })
+									elseif is_account_name_reserved(nm) then
+										net_toast('Название «Other» зарезервировано под служебные копии.', { tone = 'warn', title = 'Аккаунты', icon = 'USER_LOCK', sound = true })
 									else
 										local old_name = acc.name
 										local old_dir = account_dir_for(old_name)
-										acc.name = nm
 										if modules.accounts.data.current == old_name then
+											pcall(save_settings)
+											pcall(save_module, 'player')
+											pcall(save_module, 'commands')
 											modules.accounts.data.current = nm
 										end
-										if not acc.is_guest then
-											local new_dir = account_dir_for(nm)
-											if old_dir ~= new_dir and doesDirectoryExist(old_dir) then
+										acc.name = nm
+										local new_dir = account_dir_for(nm)
+										if old_dir ~= new_dir then
+											if doesDirectoryExist(old_dir) then
 												local ok = pcall(os.rename, old_dir, new_dir)
 												if not ok or not doesDirectoryExist(new_dir) then
 													copy_account_data(old_name, nm)
 													remove_account_dir(old_name)
 												end
+											else
+												pcall(createDirectory, new_dir)
 											end
 										end
 									end
@@ -15895,7 +18810,7 @@ imgui.OnFrame(
 					else
 						imgui.SetNextWindowSize(imgui.ImVec2(copy_win_w, 300 * dpi), imgui.Cond.Always)
 					end
-					if imgui.BeginPopupModal(fa.COPY .. su8' Копирование данных ' .. fa.COPY .. '##acc_copy', _, copy_flags) then
+					if imgui.BeginPopupModal(fa.COPY .. su8' Копирование данных ' .. fa.COPY .. '##acc_copy', nil, copy_flags) then
 						change_dpi()
 						local from_acc = MODULE.Accounts.list[MODULE.Accounts.copy_from_index or 0]
 						local to_acc = MODULE.Accounts.list[MODULE.Accounts.copy_to_index or 0]
@@ -15905,7 +18820,7 @@ imgui.OnFrame(
 						if from_acc then
 							local avail = imgui.GetColumnWidth() - (imgui.GetCursorPosX() - imgui.GetColumnOffset()) - st.ItemSpacing.x
 							local nu, tr = fit_u8(from_acc.name, avail)
-							imgui.TextColored(imgui.ImVec4(0.3, 0.8, 1.0, 1.0), nu)
+							imgui.TextColored(imgui.ImVec4(0.3, 0.8, 1.0, 1.0), '%s', nu)
 							if tr and imgui.IsItemHovered() then imgui.SetTooltip(su8(from_acc.name)) end
 						else
 							imgui.TextColored(imgui.ImVec4(0.3, 0.8, 1.0, 1.0), '-')
@@ -15916,7 +18831,7 @@ imgui.OnFrame(
 						if to_acc then
 							local avail = imgui.GetColumnWidth() - (imgui.GetCursorPosX() - imgui.GetColumnOffset()) - st.ItemSpacing.x
 							local nu, tr = fit_u8(to_acc.name, avail)
-							imgui.TextColored(imgui.ImVec4(0.25, 0.85, 0.35, 1.0), nu)
+							imgui.TextColored(imgui.ImVec4(0.25, 0.85, 0.35, 1.0), '%s', nu)
 							if tr and imgui.IsItemHovered() then imgui.SetTooltip(su8(to_acc.name)) end
 						else
 							imgui.TextDisabled(su8'выберите аккаунт')
@@ -15925,7 +18840,7 @@ imgui.OnFrame(
 						imgui.Separator()
 						imgui.TextWrapped(su8'Переносится: персонаж, команды, заметки, фракция и её функции.')
 						if to_acc then
-							imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), fa.TRIANGLE_EXCLAMATION .. su8' Данные "' .. su8(to_acc.name) .. su8'" будут полностью заменены!')
+							imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), '%s', fa.TRIANGLE_EXCLAMATION .. su8' Данные "' .. su8(to_acc.name) .. su8'" будут полностью заменены!')
 						else
 							imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), fa.TRIANGLE_EXCLAMATION .. su8' Данные выбранного аккаунта будут полностью заменены!')
 						end
@@ -15962,14 +18877,14 @@ imgui.OnFrame(
 							if from_acc and to_acc then
 								local copied = copy_account_data(from_acc.name, to_acc.name)
 								save_module('accounts')
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Скопировано ' .. message_color_hex .. copied .. '{ffffff} файлов из "' .. from_acc.name .. '" в "' .. to_acc.name .. '".', message_color)
+								net_toast('Скопировано файлов: ' .. message_color_hex .. copied .. '{ffffff}. «' .. from_acc.name .. '» -> «' .. to_acc.name .. '»', { tone = 'ok', title = 'Аккаунты', icon = 'COPY' })
 								if to_acc.name == modules.accounts.data.current then
 									reload_script = true
 									thisScript():reload()
 								end
 								imgui.CloseCurrentPopup()
 							else
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Выберите аккаунт для копирования!', message_color)
+								net_toast('Выберите аккаунт, в который копировать данные.', { tone = 'warn', title = 'Аккаунты', icon = 'COPY' })
 							end
 						end
 						if not to_acc then imgui.PopStyleColor() end
@@ -16024,7 +18939,7 @@ imgui.OnFrame(
 					if imgui.Button(fa.CIRCLE_ARROW_RIGHT .. su8' Да, изменить##change_size', imgui.ImVec2(200 * dpi, 25 * dpi)) then
 						local new_dpi = tonumber(string.format('%.3f', MODULE.Main.slider.dpi[0]))
 						if IS_MOBILE and new_dpi < MONET_DPI_SCALE then
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для вашего дисплея нельзя сделать размер меньше ' .. MONET_DPI_SCALE, message_color)
+							net_toast('Для вашего дисплея минимальный размер - ' .. MONET_DPI_SCALE, { tone = 'warn', title = 'Интерфейс', icon = 'MAXIMIZE' })
 							imgui.CloseCurrentPopup()
 						else
 							settings.ui.dpi = new_dpi; save_settings()
@@ -16153,56 +19068,7 @@ imgui.OnFrame(
             MODULE.Initial.terms_accepted = true
         end
         if MODULE.Initial.step == 0 then
-			if not _G.helper_logo and not _G.helper_logo_failed then
-				local path = config_dir .. '/Resourse/logo.png'
-				if doesFileExist(path) then
-					local temp_path = os.getenv('TEMP') or os.getenv('TMP') or getWorkingDirectory()
-					local safe_path = temp_path .. '/ah_logo_init_' .. (thisScript and thisScript().thisScriptName or 'helper'):gsub('[^%w%.%-]', '') .. '.png'
-					local copy_ok = pcall(function()
-						local f = io.open(path, 'rb')
-						if not f then error('src') end
-						local data = f:read('*a')
-						f:close()
-						local g = io.open(safe_path, 'wb')
-						if not g then error('dst') end
-						g:write(data)
-						g:close()
-					end)
-					local load_path = copy_ok and safe_path or path
-					local ok, tex_or_err = pcall(imgui.CreateTextureFromFile, load_path)
-					if ok and tex_or_err and type(tex_or_err) ~= 'string' then
-						_G.helper_logo = tex_or_err
-					else
-						_G.helper_logo_failed = true
-						_G.helper_logo_error = tostring(tex_or_err or 'unknown')
-					end
-				else
-					_G.helper_logo_failed = true
-					_G.helper_logo_error = 'Файл не найден'
-				end
-			end
-			if _G.helper_logo then
-				local draw_ok = pcall(imgui.Image, _G.helper_logo, imgui.ImVec2(content_w, content_w * 0.273))
-				if not draw_ok then
-					_G.helper_logo = nil
-					_G.helper_logo_failed = true
-				end
-			elseif _G.helper_logo_failed then
-				if imgui.BeginChild('##init1_1', imgui.ImVec2(content_w, 150 * settings.ui.dpi), true) then
-					imgui.Text("\n\n\n")
-					imgui.CenterTextDisabled(u8('Не удалось загрузить дополнительные ресурсы хелпера!\n\n'))
-					if _G.helper_logo_error then
-						imgui.CenterTextDisabled(u8('Ошибка: ' .. _G.helper_logo_error))
-					end
-					imgui.CenterTextDisabled(u8('Для автоматической загрузки временно включите VPN или скачайте файлы вручную'))
-					imgui.CenterUnderlineText("https://github.com/GreenTechYT/arizona-helper-unlimited")
-					if imgui.IsItemClicked() then openLink('https://github.com/GreenTechYT/arizona-helper-unlimited/tree/main/Resourse') end
-					imgui.EndChild()
-				end
-			else
-				imgui.BeginChild('##logo_warmup', imgui.ImVec2(content_w, content_w * 0.273), false)
-				imgui.EndChild()
-			end
+			draw_helper_logo(content_w, content_w * 0.273, '##logo_init')
             imgui.CenterText(u8("Настроим хелпер для комфортной игры"))
             imgui.Separator()
             imgui.CenterText(u8("Продолжая использование хелпера, вы соглашаетесь с:"))
@@ -16227,7 +19093,7 @@ imgui.OnFrame(
                         if check_stats then
                             check_stats = false
                             MODULE.Initial.Window[0] = true
-                            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Не удалось получить статистику. Настройте хелпер вручную.', message_color)
+                            net_toast('Статистика не получена. Настройте хелпер вручную.', { tone = 'warn', title = 'Настройка', icon = 'CHART_SIMPLE', sound = true })
                         end
                     end)
                 end
@@ -16309,6 +19175,7 @@ imgui.OnFrame(
                     MODULE.Initial.step2_result = 0
                     modules.player.data.fraction_rank = 'Нету'
                     modules.player.data.fraction_rank_number = 0
+                    MODULE.Initial.nick_prefilled = false
                     MODULE.Initial.step = 4
                 else
                     MODULE.Initial.step = 2
@@ -16435,7 +19302,7 @@ imgui.OnFrame(
             imgui.SameLine()
             if imgui.Button(u8('Продолжить ') .. fa.CIRCLE_ARROW_RIGHT, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then
                 if rank_text == '' then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка: укажите название должности!', message_color)
+                    net_toast('Укажите название должности.', { tone = 'warn', title = 'Настройка', icon = 'ID_CARD', sound = true })
                 else
                     modules.player.data.fraction_rank = rank_text
                     modules.player.data.fraction_rank_number = MODULE.Initial.slider[0]
@@ -16446,6 +19313,13 @@ imgui.OnFrame(
         elseif MODULE.Initial.step == 4 then
             imgui.CenterText(u8('Введите ваш полный игровой никнейм (на английском):'))
             imgui.PushItemWidth(content_w)
+            if not MODULE.Initial.nick_prefilled then
+                local my_pid = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
+                local my_nick = (my_pid and my_pid >= 0) and sampGetPlayerNickname(my_pid) or (modules.player and modules.player.data and modules.player.data.nick) or ''
+                my_nick = tostring(my_nick):gsub('{......}', ''):gsub('^%s+', ''):gsub('%s+$', '')
+                if my_nick ~= '' then imgui.StrCopy(MODULE.Initial.input, u8(my_nick)) end
+                MODULE.Initial.nick_prefilled = true
+            end
             imgui.InputText(u8'##input_nick', MODULE.Initial.input, 256)
             
             local nick_raw = u8:decode(ffi.string(MODULE.Initial.input)):gsub('^%s+', ''):gsub('%s+$', '')
@@ -16464,15 +19338,16 @@ imgui.OnFrame(
                 if MODULE.Initial.fraction_type_selector == 0 then
                     MODULE.Initial.step = 1
                 else
+                MODULE.Initial.nick_prefilled = false
                     MODULE.Initial.step = 3
                 end
             end
             imgui.SameLine()
             if imgui.Button(u8('Завершить настройку ') .. fa.FLAG_CHECKERED, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then
                 if nick_raw == '' then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка: укажите игровой никнейм!', message_color)
+                    net_toast('Укажите игровой никнейм.', { tone = 'warn', title = 'Настройка', icon = 'USER', sound = true })
                 elseif not nick_valid then
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка: ник должен быть в формате Name_Surname!', message_color)
+                    net_toast('Формат ника: Name_Surname (например Ivan_Petrov).', { tone = 'warn', title = 'Настройка', icon = 'USER', sound = true })
                 else
                     modules.player.data.nick = nick_raw
                     modules.player.data.name_surname = nick_translated
@@ -16585,7 +19460,7 @@ imgui.OnFrame(
     end
 )
 ------------------------------------------[ FRACTION GUI ]-------------------------------------------
-function render_assist_item(name, description, tbl, key, isDangerous, func)
+function render_assist_item(name, description, tbl, key, isDangerous, func, gear_disabled_text)
     if type(tbl) ~= 'table' then return end
     imgui.Separator()
     imgui.Columns(3)
@@ -16622,22 +19497,47 @@ function render_assist_item(name, description, tbl, key, isDangerous, func)
         end
         imgui.EndPopup()
     end
+    if not enabled then imgui.PushStyleColor(imgui.Col.Text, dis_col) end
     if imgui.CenterColumnSmallButton(su8('Посмотреть##' .. name .. key)) then 
         imgui.OpenPopup(popup_id) 
     end
+    if not enabled then imgui.PopStyleColor() end
+    if not enabled and imgui.IsItemHovered() then
+        imgui.SetTooltip(su8'Функция выключена, но описание доступно')
+    end
     imgui.NextColumn()
+    if not enabled then imgui.PushStyleColor(imgui.Col.Text, dis_col) end
     if imgui.CenterColumnSmallButton((enabled and fa.TOGGLE_ON or fa.TOGGLE_OFF) .. '##' .. name .. key) then
         tbl[key] = not tbl[key]
         save_settings()
+        if key == 'camhack' and type(sync_camhack_settings) == 'function' then pcall(sync_camhack_settings) end
+        if settings.mafia and tbl == settings.mafia.finkovozka then if not tbl[key] then MODULE.Finkovoz.Window[0] = false; MODULE.Finkovoz.scan = nil; MODULE.Finkovoz.scan_requested = nil end end
+        if key == 'auto_door' and MODULE.AutoDoor and type(MODULE.AutoDoor.set_enabled) == 'function' then pcall(MODULE.AutoDoor.set_enabled, tbl[key] == true) end
+        if key == 'wt_enable' and type(sync_weather_commands) == 'function' then pcall(sync_weather_commands) end
+        if key == 'wt_enable' and MODULE.WeatherTime and type(MODULE.WeatherTime.apply) == 'function' then pcall(MODULE.WeatherTime.apply, settings.general) end
+        if key == 'camhack' and type(sync_camera_commands) == 'function' then pcall(sync_camera_commands) end
     end
+    if not enabled then imgui.PopStyleColor() end
     if imgui.IsItemHovered() then 
         imgui.SetTooltip(enabled and su8'Включено' or su8'Выключено') 
     end
     if func and enabled then
         imgui.SameLine()
-        if imgui.SmallButton(fa.GEAR .. '##' .. name) then func() end
-        if imgui.IsItemHovered() then 
-            imgui.SetTooltip(su8"Настроить") 
+        if gear_disabled_text then
+            local gray_col = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+            imgui.PushStyleColor(imgui.Col.Text, gray_col)
+            imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+            imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+            imgui.SmallButton(fa.GEAR .. '##' .. name)
+            imgui.PopStyleColor(3)
+            if imgui.IsItemHovered() then 
+                imgui.SetTooltip(su8(gear_disabled_text)) 
+            end
+        else
+            if imgui.SmallButton(fa.GEAR .. '##' .. name) then func() end
+            if imgui.IsItemHovered() then 
+                imgui.SetTooltip(su8"Настроить") 
+            end
         end
     end
     imgui.Columns(1)
@@ -16705,14 +19605,21 @@ function first_render_assist_gui()
 		"auto_door"
 	)
 	render_assist_item(
-		"Смена времени и погоды",
-		"Команды /settime [0-23] и /setweather [0-45] меняют время и погоду.\n\nДля фиксации используйте шестерёнку справа.",
-		settings.general, "wt_enable", false,
-		function()
-			MODULE.WeatherTimeUI = MODULE.WeatherTimeUI or {}
-			MODULE.WeatherTimeUI._open = false
-			imgui.OpenPopup(fa.GEAR .. su8' Настройка времени и погоды ' .. fa.GEAR)
-		end
+		"Свободная камера",
+		"Свободное управление камерой для съёмок и красивых кадров.\nНажмите /cam или используйте горячие клавиши.",
+		settings.general,
+		"camhack"
+	)
+	render_assist_item(
+	"Смена времени и погоды",
+	"Команды /st [0-23], /sw [0-45] меняют время и погоду; /bt и /bw блокируют смену сервером.\n\nДля фиксации используйте шестерёнку справа.",
+	settings.general, "wt_enable", 
+	false,
+	function()
+		MODULE.WeatherTimeUI = MODULE.WeatherTimeUI or {}
+		MODULE.WeatherTimeUI._open = false
+		imgui.OpenPopup(fa.GEAR .. su8' Настройка времени и погоды ' .. fa.GEAR)
+	end
 	)
 	render_assist_item(
         "Переодевание маски",
@@ -16758,6 +19665,116 @@ function first_render_assist_gui()
             function() imgui.OpenPopup((fa.SHIELD_HALVED or fa.GUN) .. su8' Авто-снаряжение ' .. (fa.SHIELD_HALVED or fa.GUN)) end
         )
     end
+	if isMode('police') or isMode('fbi') then
+		render_assist_item(
+			"Таймер метки /z",
+			"Отслеживает срок метки /z, сообщает об истечении и повторно отправляет /z, если цель ещё в зоне прорисовки.\nДлительность метки настраивается в шестерёнке.",
+			settings.mj,
+			"auto_z_info",
+			false,
+			function()
+				MODULE.AutoZSettings = MODULE.AutoZSettings or {}
+				if not MODULE.AutoZSettings.slider then MODULE.AutoZSettings.slider = imgui.new.int(settings.mj.z_info_duration or 60) else MODULE.AutoZSettings.slider[0] = settings.mj.z_info_duration or 60 end
+				imgui.OpenPopup(fa.CLOCK .. su8' Настройка таймера /z ' .. fa.CLOCK)
+			end
+		)
+	end
+	if imgui.BeginPopupModal(fa.CLOCK .. su8' Настройка таймера /z ' .. fa.CLOCK, nil, popup_flags) then
+		change_dpi()
+		imgui.CenterText(su8'Длительность действия метки /z (секунд):')
+		imgui.PushItemWidth(305 * dpi)
+		imgui.SliderInt('##z_info_duration', MODULE.AutoZSettings.slider, 30, 600)
+		imgui.PopItemWidth()
+		imgui.Separator()
+		if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then imgui.CloseCurrentPopup() end
+		imgui.SameLine()
+		if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
+			settings.mj.z_info_duration = MODULE.AutoZSettings.slider[0]
+			save_settings()
+			imgui.CloseCurrentPopup()
+		end
+		imgui.PopFont()
+		imgui.EndPopup()
+	end
+
+	local ai_popup_id = fa.ROBOT .. su8' Настройка AI генерации объявлений ' .. fa.ROBOT
+	MODULE.SmiSettings = MODULE.SmiSettings or {}
+	local ai_popup_open = imgui.IsPopupOpen(ai_popup_id)
+	if ai_popup_open and not MODULE.SmiSettings._ai_popup_synced then
+		MODULE.SmiSettings._ai_popup_synced = true
+		if not MODULE.SmiSettings.ai_mode then MODULE.SmiSettings.ai_mode = imgui.new.int(0) end
+		MODULE.SmiSettings.ai_mode[0] = (settings.smi.ai_generate.auto == true) and 1 or 0
+	elseif not ai_popup_open then
+		MODULE.SmiSettings._ai_popup_synced = false
+	end
+	if imgui.BeginPopupModal(ai_popup_id, nil, popup_flags) then
+		change_dpi()
+		local green = imgui.ImVec4(0.35, 0.85, 0.45, 1)
+		local red   = imgui.ImVec4(0.95, 0.35, 0.35, 1)
+		local gray  = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+		local warn  = imgui.ImVec4(1.0, 0.6, 0.2, 1)
+		local content_w = 380 * dpi
+		imgui.Dummy(imgui.ImVec2(content_w, 0))
+
+		local ai_on = settings.smi.ai_generate.enable == true
+		imgui.Text(fa.ROBOT .. su8' AI генерация: ')
+		imgui.SameLine()
+		if ai_on then imgui.TextColored(green, su8'включена') else imgui.TextColored(red, su8'выключена') end
+		if not ai_on and imgui.IsItemHovered() then
+			imgui.SetTooltip(su8'Включите функцию "AI генерация объявлений" тумблером в списке ассистента, чтобы выбрать режим.')
+		end
+		imgui.Separator()
+
+		imgui.Text(fa.GEAR .. su8' Режим работы:')
+		imgui.Spacing()
+		local prev_mode = MODULE.SmiSettings.ai_mode and MODULE.SmiSettings.ai_mode[0] or 0
+		if not ai_on then
+			imgui.PushStyleColor(imgui.Col.Text, gray)
+			imgui.PushStyleColor(imgui.Col.CheckMark, gray)
+		end
+		imgui.RadioButtonIntPtr(su8' По кнопке робота в окне редактирования (рекомендуется)##smi_ai_mode_0', MODULE.SmiSettings.ai_mode, 0)
+		if imgui.IsItemHovered() then imgui.SetTooltip(su8'AI сгенерирует текст и подставит его в строку редактирования - вы проверите и отправите сами.') end
+		imgui.RadioButtonIntPtr(su8' Автоматически: генерация и отправка без открытия меню##smi_ai_mode_1', MODULE.SmiSettings.ai_mode, 1)
+		if imgui.IsItemHovered() then imgui.SetTooltip(su8'При поступлении объявления AI сразу сгенерирует и отправит текст без вашего участия.') end
+		if not ai_on then
+			imgui.PopStyleColor(2)
+			MODULE.SmiSettings.ai_mode[0] = prev_mode
+		end
+		imgui.Spacing()
+		imgui.Separator()
+
+		if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
+			imgui.CloseCurrentPopup()
+		end
+		imgui.SameLine()
+		if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
+			settings.smi.ai_generate.auto = (MODULE.SmiSettings.ai_mode[0] == 1)
+			save_settings()
+			notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Настройки AI генерации сохранены.', message_color)
+			imgui.CloseCurrentPopup()
+		end
+		imgui.PopFont()
+		imgui.EndPopup()
+	end
+	if imgui.BeginPopupModal(fa.FILE_LINES .. su8' Настройка авторедакта с истории ' .. fa.FILE_LINES, nil, popup_flags) then
+		change_dpi()
+		MODULE.SmiSettings = MODULE.SmiSettings or {}
+		if not MODULE.SmiSettings.sfh_slider then MODULE.SmiSettings.sfh_slider = imgui.new.float(settings.smi.send_from_history_delay or 0.5) else MODULE.SmiSettings.sfh_slider[0] = settings.smi.send_from_history_delay or 0.5 end
+		imgui.CenterText(su8'Задержка перед автоотправкой (секунды):')
+		imgui.PushItemWidth(305 * dpi)
+		imgui.SliderFloat('##sfh_delay', MODULE.SmiSettings.sfh_slider, 0.0, 3.0, '%.1f')
+		imgui.PopItemWidth()
+		imgui.Separator()
+		if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then imgui.CloseCurrentPopup() end
+		imgui.SameLine()
+		if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
+			settings.smi.send_from_history_delay = MODULE.SmiSettings.sfh_slider[0]
+			save_settings()
+			imgui.CloseCurrentPopup()
+		end
+		imgui.PopFont()
+		imgui.EndPopup()
+	end
     if imgui.BeginPopupModal(fa.PERSON_CIRCLE_CHECK .. su8' Ранг для авто-инвайта ' .. fa.PERSON_CIRCLE_CHECK, _, popup_flags) then
         change_dpi()
         imgui.CenterText(su8'Выберите ранг для автоматического инвайта:')
@@ -16782,7 +19799,7 @@ function first_render_assist_gui()
         if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
             settings.general.auto_invite_rank = MODULE.AutoInvite.rank_slider[0]
             save_settings()
-            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ранг для авто-инвайта установлен на ' .. settings.general.auto_invite_rank, message_color)
+            notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Ранг для авто-инвайта: ' .. settings.general.auto_invite_rank, message_color)
             imgui.CloseCurrentPopup()
         end
 		imgui.PopFont()
@@ -16804,28 +19821,41 @@ function first_render_assist_gui()
 			if not ui._open then wt.sync(ui, g); ui._open = true end
 			local on = g.wt_enable == true
 			local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
-			local dark = imgui.ImVec4(0.10, 0.10, 0.10, 0.40)
-			imgui.Separator()
+			local grab_gray = imgui.ImVec4(0.35, 0.35, 0.35, 0.6)
+			local sl_w = 150 * dpi
 			local function row(o)
-				local off = (not on) or (o.cb[0] ~= true)
+				local cb_gray = (not on) or (o.cb[0] ~= true)
 				if not on then imgui.PushStyleColor(imgui.Col.Text, gray) end
 				imgui.Text(o.icon .. su8(' ' .. o.title))
 				if not on then imgui.PopStyleColor() end
-				if off then
+				if cb_gray then
 					imgui.PushStyleColor(imgui.Col.Text, gray)
 					imgui.PushStyleColor(imgui.Col.CheckMark, gray)
-					imgui.PushStyleColor(imgui.Col.FrameBg, dark)
 				end
 				if imgui.Checkbox(su8(' ' .. o.label) .. o.cid, o.cb) then
 					if on then wt.push(ui, g) else o.cb[0] = not o.cb[0] end
 				end
-				if off then imgui.PopStyleColor(3) end
+				if cb_gray then imgui.PopStyleColor(2) end
 				if not on and imgui.IsItemHovered() then imgui.SetTooltip(su8'Доступно при включённой функции.') end
-				if on and o.cb[0] then
-					imgui.PushItemWidth(300 * dpi)
-					if imgui.SliderInt(o.sid, o.sl, 0, o.max) then wt.push(ui, g) end
-					imgui.PopItemWidth()
+				local hold = (o.cb[0] == true)
+				local sl_inactive = (not on) or (not hold)
+				imgui.SameLine()
+				imgui.SetCursorPosX(math.max(imgui.GetCursorPosX(), imgui.GetContentRegionMax().x - sl_w))
+				imgui.PushItemWidth(sl_w)
+				if sl_inactive then
+					imgui.PushStyleColor(imgui.Col.Text, gray)
+					imgui.PushStyleColor(imgui.Col.SliderGrab, grab_gray)
 				end
+				local before = o.sl[0]
+				if imgui.SliderInt(o.sid, o.sl, 0, o.max, o.fmt or '%d') then
+					if on and hold then wt.push(ui, g) else o.sl[0] = before end
+				end
+				if sl_inactive then
+					imgui.PopStyleColor(2)
+					if imgui.IsItemHovered() then imgui.SetTooltip(su8(on and 'Сначала включите удержание.' or 'Доступно при включённой функции.')) end
+				end
+				imgui.PopItemWidth()
+				imgui.Spacing()
 			end
 			row{ icon = fa.CLOCK or fa.CIRCLE_INFO or '', title = 'Время (час)', label = 'Удерживать заданный час', cid = '##wt_lt', cb = ui.lt, sl = ui.t, sid = '##wt_t', max = wt.MAX_TIME }
 			row{ icon = fa.CLOUD_SUN or fa.CLOUD or fa.CIRCLE_INFO or '', title = 'Погода (id)', label = 'Удерживать заданную погоду', cid = '##wt_lw', cb = ui.lw, sl = ui.w, sid = '##wt_w', max = wt.MAX_WEATHER }
@@ -16870,7 +19900,7 @@ function first_render_assist_gui()
         if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
             settings.general.aflip_domkrat_delay = MODULE.AutoFlipDomkrat.delay_slider[0]
             save_settings()
-            sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Задержка автофлипа установлена на ' .. settings.general.aflip_domkrat_delay .. ' сек.', message_color)
+            notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Задержка автофлипа: ' .. settings.general.aflip_domkrat_delay .. ' сек.', message_color)
             imgui.CloseCurrentPopup()
         end
 		imgui.PopFont()
@@ -17193,18 +20223,22 @@ function render_fractions_functions()
                         settings.mj,
                         "anti_screpki"
                     )
-                    render_assist_item(
-                        "Доклад CODE 0 при нападении",
-                        "При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.",
-                        settings.mj,
-                        "auto_doklad_damage"
-                    )
-                    render_assist_item(
-                        "Доклад после ареста игрока",
-                        "После завершения ареста автоматически отправляет доклад в рацию с именем арестованного.",
-                        settings.mj,
-                        "auto_doklad_arrest"
-                    )
+					render_assist_item(
+						"Доклад CODE 0 при нападении",
+						"При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.\nТекст доклада настраивается шестерёнкой справа.",
+						settings.mj,
+						"auto_doklad_damage",
+						false,
+						function() open_report_editor('misc', 'code0') end
+					)
+					render_assist_item(
+						"Доклад после ареста игрока",
+						"После завершения ареста автоматически отправляет доклад в рацию с именем арестованного.\nТекст доклада настраивается шестерёнкой справа.",
+						settings.mj,
+						"auto_doklad_arrest",
+						false,
+						function() open_report_editor('misc', 'arrest') end
+					)
                     render_assist_item(
                         "Заполнение расследований",
                         "Автоматически заполняет практически все данные в диалогах расследования убийств.",
@@ -17255,7 +20289,6 @@ function render_fractions_functions()
                             imgui.OpenPopup(fa.GEAR .. su8' Настройка КД авто-отыгровок RP ' .. fa.GEAR)
                         end
                     )
-                    
                     if imgui.BeginPopupModal(fa.GEAR .. su8' Настройка КД авто-отыгровок RP ' .. fa.GEAR, _, popup_flags) then
                         change_dpi()
                         settings.mj.rp_delay = settings.mj.rp_delay or { pickup = 0, drop = 1200, place = 1200 }
@@ -17415,14 +20448,17 @@ function render_fractions_functions()
                         imgui.PushItemWidth(300 * dpi)
                         imgui.InputText(su8'##asu_reason', MODULE.AutoSU.reason_buf, 128)
                         imgui.PopItemWidth()
-                        imgui.Separator()
-                        
-                        if can then
-                            imgui.TextDisabled(su8' Ваш ранг позволяет выдавать самостоятельно.')
-                        else
-                            imgui.TextDisabled(su8'Вами будет отправлен запрос на розыск в рацию.')
-                        end
-                        imgui.Separator()
+						imgui.Separator()
+						if can then
+							imgui.TextDisabled(su8' Ваш ранг позволяет выдавать самостоятельно.')
+						else
+							imgui.TextDisabled(su8'Вами будет отправлен запрос на розыск в рацию.')
+						end
+						if imgui.Button(fa.PEN_TO_SQUARE .. su8' Редактор доклада запроса##asu_rep', imgui.ImVec2(-1, 25 * dpi)) then
+							open_report_editor('misc', 'su_request')
+							imgui.CloseCurrentPopup()
+						end
+						imgui.Separator()
                         
                         if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##asu_cancel', btn_half) then
                             imgui.CloseCurrentPopup()
@@ -17485,12 +20521,14 @@ function render_fractions_functions()
             if imgui.BeginTabItem(fa.ROBOT .. su8' Личный помощник "Ассистент"') then 
                 if imgui.BeginChild('##assist', child_size, true) then
                     first_render_assist_gui()
-                    render_assist_item(
-                        "Доклад CODE 0 при нападении",
-                        "При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.",
-                        settings.md,
-                        "auto_doklad_damage"
-                    )
+					render_assist_item(
+						"Доклад CODE 0 при нападении",
+						"При получении урона отправляет доклад /r CODE 0 с указанием ника нападавшего.\nТекст доклада настраивается шестерёнкой справа.",
+						settings.md,
+						"auto_doklad_damage",
+						false,
+						function() open_report_editor('misc', 'code0') end
+					)
                     render_assist_item(
                         "Анти-взлом наручников скрепами",
                         "Если игрок попытается взломать наручники скрепками, вы получите уведомление.\nТакже скрипт попробует автоматически изъять скрепки у игрока, если вы рядом.",
@@ -17501,8 +20539,7 @@ function render_fractions_functions()
                         "Авто-доклад при патруле территории",
                         "При системном патрулировании территории с оружием в руках, делает доклады /r.\n(вы должны начать патрулирование территории, чтобы функция работала)",
                         settings.md,
-                        "auto_doklad_patrool",
-                        true
+                        "auto_doklad_patrool"
                     )
                     imgui.Separator()
                     imgui.EndChild()
@@ -17557,8 +20594,7 @@ function render_fractions_functions()
                         "Копирование чужих редактов",
                         "Сохраняет в историю объявления, которые отредактировали ваши коллеги.\nТаким образом, у вас будет возможность быстрой отправки такого объявления.\n\nЕсли 2+ объявления одновременно, то функция может дать сбой и сохранит неверно!",
                         settings.smi,
-                        "steal_other_ads",
-                        true
+                        "steal_other_ads"
                     )
                     render_assist_item(
                         "Действия для завершения ГРП",
@@ -17587,7 +20623,7 @@ function render_fractions_functions()
                         "При поступлении новой объявки прописывает /newsredak и пытается словить её.\nЕсли сразу два игрока с функцией, то словит тот, у кого меньше PING & PacketLoss.\n\nМОЖЕТ БЫТЬ ЗАПРЕЩЕНО НА НЕКОТОРЫХ СЕРВЕРАХ! УТОЧНЯЙТЕ В /REPORT",
                         settings.smi,
                         "auto_catch_ads",
-                        true
+						true
                     )
                     imgui.Separator()
                     imgui.EndChild()
@@ -17626,7 +20662,7 @@ function render_fractions_functions()
                                             if ad.text == MODULE.SmiEdit.adshistory_orig then
                                                 table.remove(modules.ads_history.data, id)
                                                 save_module('ads_history')
-                                                sampAddChatMessage("[" .. CHAT_PREFIX .. "] {ffffff}Объявление из истории успешно удалено!", message_color)
+                                                notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Объявление удалено из истории.', message_color)
                                                 break
                                             end
                                         end
@@ -17638,7 +20674,7 @@ function render_fractions_functions()
                                             if ad.text == MODULE.SmiEdit.adshistory_orig then
                                                 ad.my_text = u8:decode(ffi.string(MODULE.SmiEdit.adshistory_input_text))
                                                 save_module('ads_history')
-                                                sampAddChatMessage("[" .. CHAT_PREFIX .. "] {ffffff}Объявление из истории успешно изменено и сохранено!", message_color)
+                                                notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Объявление в истории обновлено.', message_color)
                                                 break
                                             end
                                         end
@@ -17681,7 +20717,7 @@ function render_fractions_functions()
         
     elseif isMode('hospital') then
         if imgui.BeginTabBar('FractinFunctions') then
-            if imgui.BeginTabItem(fa.ROBOT .. su8' Личный помощник "Ассистент"') then 
+            if imgui.BeginTabItem(fa.ROBOT .. su8' Личный помощник "Ассистент"') then
                 if imgui.BeginChild('##hospital_assist', child_size, true) then
                     first_render_assist_gui()
                     render_assist_item(
@@ -17692,7 +20728,42 @@ function render_fractions_functions()
                         false,
                         function() imgui.OpenPopup(fa.KIT_MEDICAL .. su8' Режим лечения игроков ' .. fa.KIT_MEDICAL) end
                     )
-                    render_assist_item(
+				if imgui.BeginPopupModal(fa.KIT_MEDICAL .. su8' Режим лечения игроков ' .. fa.KIT_MEDICAL, _, popup_flags) then
+					change_dpi()
+					settings.mh.heal_in_chat.auto_heal = settings.mh.heal_in_chat.auto_heal or false
+					if not MODULE.HealChat.auto_heal_cb then MODULE.HealChat.auto_heal_cb = imgui.new.bool(settings.mh.heal_in_chat.auto_heal) end
+					MODULE.HealChat.auto_heal_cb[0] = settings.mh.heal_in_chat.auto_heal
+					local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+					local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+					local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+					local warn = imgui.ImVec4(0.95, 0.35, 0.35, 1.0)
+					local content_w = 340 * dpi
+					imgui.Dummy(imgui.ImVec2(content_w, 0))
+					imgui.Text(fa.GEAR .. su8' Режим работы:')
+					imgui.Spacing()
+					if not MODULE.HealChat.mode_radio then MODULE.HealChat.mode_radio = imgui.new.int(settings.mh.heal_in_chat.auto_heal and 1 or 0) end
+					if imgui.RadioButtonIntPtr(su8' Автоматический: лечит без подтверждения##heal_mode_1', MODULE.HealChat.mode_radio, 1) then
+						settings.mh.heal_in_chat.auto_heal = true
+						save_settings()
+					end
+					if imgui.RadioButtonIntPtr(su8' Ручной: по нажатию кнопки / хоткея##heal_mode_0_sync', MODULE.HealChat.mode_radio, 0) then
+						settings.mh.heal_in_chat.auto_heal = false
+						save_settings()
+					end
+					imgui.Spacing()
+					imgui.Separator()
+					imgui.Text(su8' Ключевые слова для срабатывания:')
+					imgui.PushTextWrapPos(imgui.GetCursorPosX() + content_w)
+					imgui.TextDisabled(su8(table.concat(MODULE.HealChat.worlds or {}, ', ')))
+					imgui.PopTextWrapPos()
+					imgui.Separator()
+					if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть', imgui.ImVec2(-1, 25 * dpi)) then
+						imgui.CloseCurrentPopup()
+					end
+					imgui.PopFont()
+					imgui.EndPopup()
+				end
+					render_assist_item(
                         "Действия для завершения ГРП",
                         "Показывает информацию о действиях которые нужно сделать для завершения Случайной Ситуации.",
                         settings.mh,
@@ -17716,17 +20787,105 @@ function render_fractions_functions()
                     )
                     render_assist_item(
                         "Авто-отыгровки RP на ГРП",
-                        "Автоматические RP отыгровки на Случайных Ситуациях (системных ГРП).\nВместо вас будет отыгрывать действия с NPC для получения RP point\n(карета, раненные, пострадавшие, операции, морг)",
+                        "Автоматические RP отыгровки на Случайных Ситуациях (системных ГРП).\nВместо вас будет отыгрывать действия с NPC для получения RP point\n(карета, раненные, пострадавшие, операции, морг)\n\nДля настройки КД каждого действия используйте шестерёнку справа.",
                         settings.mh,
                         "auto_rp_situation",
-                        true
+                        false,
+                        function()
+                            settings.mh.rp_delay = settings.mh.rp_delay or { heal = 300, tocar = 300, zavals = 300, cars = 300 }
+                            MODULE.HospitalRPDelay = MODULE.HospitalRPDelay or {}
+                            if not MODULE.HospitalRPDelay.heal_slider then
+                                MODULE.HospitalRPDelay.heal_slider = imgui.new.int(settings.mh.rp_delay.heal or 300)
+                                MODULE.HospitalRPDelay.tocar_slider = imgui.new.int(settings.mh.rp_delay.tocar or 300)
+                                MODULE.HospitalRPDelay.zavals_slider = imgui.new.int(settings.mh.rp_delay.zavals or 300)
+                                MODULE.HospitalRPDelay.cars_slider = imgui.new.int(settings.mh.rp_delay.cars or 300)
+                            else
+                                MODULE.HospitalRPDelay.heal_slider[0] = settings.mh.rp_delay.heal or 300
+                                MODULE.HospitalRPDelay.tocar_slider[0] = settings.mh.rp_delay.tocar or 300
+                                MODULE.HospitalRPDelay.zavals_slider[0] = settings.mh.rp_delay.zavals or 300
+                                MODULE.HospitalRPDelay.cars_slider[0] = settings.mh.rp_delay.cars or 300
+                            end
+                            imgui.OpenPopup(fa.GEAR .. su8' Настройка КД авто-отыгровок RP ' .. fa.GEAR)
+                        end
                     )
+					if imgui.BeginPopupModal(fa.GEAR .. su8' Настройка КД авто-отыгровок RP ' .. fa.GEAR, _, popup_flags) then
+						change_dpi()
+						settings.mh.rp_delay = settings.mh.rp_delay or { heal = 300, tocar = 300, zavals = 300, cars = 300 }
+						if not MODULE.HospitalRPDelay.heal_slider then MODULE.HospitalRPDelay.heal_slider = imgui.new.int(settings.mh.rp_delay.heal or 300) end
+						if not MODULE.HospitalRPDelay.tocar_slider then MODULE.HospitalRPDelay.tocar_slider = imgui.new.int(settings.mh.rp_delay.tocar or 300) end
+						if not MODULE.HospitalRPDelay.zavals_slider then MODULE.HospitalRPDelay.zavals_slider = imgui.new.int(settings.mh.rp_delay.zavals or 300) end
+						if not MODULE.HospitalRPDelay.cars_slider then MODULE.HospitalRPDelay.cars_slider = imgui.new.int(settings.mh.rp_delay.cars or 300) end
+						
+						imgui.PushItemWidth(300 * dpi)
+						imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' КД перед лечением (мс):')
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Задержка перед отыгровкой "/me оказывает первую помощь пострадавшему".') end
+						imgui.SliderInt('##mh_rp_delay_heal', MODULE.HospitalRPDelay.heal_slider, 0, 5000)
+						
+						imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' КД перед носилками (мс):')
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Задержка перед отыгровкой "/me укладывает пострадавшего на носилки".') end
+						imgui.SliderInt('##mh_rp_delay_tocar', MODULE.HospitalRPDelay.tocar_slider, 0, 5000)
+						
+						imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' КД перед разбором завалов (мс):')
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Задержка перед отыгровкой "/me разбирает завал".') end
+						imgui.SliderInt('##mh_rp_delay_zavals', MODULE.HospitalRPDelay.zavals_slider, 0, 5000)
+						
+						imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' КД перед подготовкой транспорта (мс):')
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Задержка перед отыгровкой "/me готовит транспорт для эвакуации".') end
+						imgui.SliderInt('##mh_rp_delay_cars', MODULE.HospitalRPDelay.cars_slider, 0, 5000)
+						imgui.PopItemWidth()
+						
+						imgui.Separator()
+						if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then
+							imgui.CloseCurrentPopup()
+						end
+						imgui.SameLine()
+						if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
+							settings.mh.rp_delay = {
+								heal = MODULE.HospitalRPDelay.heal_slider[0],
+								tocar = MODULE.HospitalRPDelay.tocar_slider[0],
+								zavals = MODULE.HospitalRPDelay.zavals_slider[0],
+								cars = MODULE.HospitalRPDelay.cars_slider[0]
+							}
+							save_settings()
+							notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}КД авто-отыгровок RP сохранены.', message_color)
+							imgui.CloseCurrentPopup()
+						end
+						imgui.PopFont()
+						imgui.EndPopup()
+					end
                     imgui.Separator()
-                    imgui.EndChild()	
+                    imgui.EndChild()
                 end
+                if MODULE.ClickerDelay and MODULE.ClickerDelay.open_popup then
+                    MODULE.ClickerDelay.open_popup = false
+                    imgui.OpenPopup(fa.GEAR .. su8' Настройка авто-кликера ' .. fa.GEAR)
+                end
+                if imgui.BeginPopupModal(fa.GEAR .. su8' Настройка авто-кликера ' .. fa.GEAR, _, popup_flags) then
+                    change_dpi()
+                    if not MODULE.ClickerDelay.slider then MODULE.ClickerDelay.slider = imgui.new.int(settings.general.clicker_delay) end
+                    
+                    imgui.PushItemWidth(300 * dpi)
+                    imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Задержка клика (мс):')
+                    if imgui.IsItemHovered() then imgui.SetTooltip(su8'Пауза между автоматическими кликами в менюшках ГРП.') end
+                    imgui.SliderInt('##clicker_delay', MODULE.ClickerDelay.slider, 50, 2000)
+                    imgui.PopItemWidth()
+                    
+                    imgui.Separator()
+                    if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then
+                        imgui.CloseCurrentPopup()
+                    end
+                    imgui.SameLine()
+                    if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
+                        settings.general.clicker_delay = MODULE.ClickerDelay.slider[0]
+                        save_settings()
+                        notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Задержка авто-кликера сохранена.', message_color)
+                        imgui.CloseCurrentPopup()
+                    end
+                    imgui.PopFont()
+                    imgui.EndPopup()
+                end                
                 imgui.EndTabItem()
             end
-            
             if imgui.BeginTabItem(fa.SACK_DOLLAR .. su8' Ценовая политика больницы') then 
                 if imgui.BeginChild('##hospital_price', child_size, true) then
                     local med_price_fields = {}
@@ -17801,7 +20960,8 @@ function render_fractions_functions()
                         settings.lc.auto_repair_znak,
                         "enable",
                         true,
-                        function() imgui.OpenPopup(fa.GEAR .. su8' Настройка авто-ремонта знаков ' .. fa.GEAR) end
+                        function() imgui.OpenPopup(fa.GEAR .. su8' Настройка авто-ремонта знаков ' .. fa.GEAR) end,
+                        "В данный момент функция на доработке"
                     )
                     render_assist_item(
                         "Авто-кликер на установку знака",
@@ -17809,7 +20969,8 @@ function render_fractions_functions()
                         settings.lc.auto_install_znak,
                         "enable",
                         true,
-                        function() imgui.OpenPopup(fa.GEAR .. su8' Настройка авто-установки знаков ' .. fa.GEAR) end
+                        function() imgui.OpenPopup(fa.GEAR .. su8' Настройка авто-установки знаков ' .. fa.GEAR) end,
+                        "В данный момент функция на доработке"
                     )
                     render_assist_item(
                         "Авто-выдача лицензий",
@@ -17817,7 +20978,8 @@ function render_fractions_functions()
                         settings.lc.auto_lic,
                         "enable",
                         true,
-                        function() imgui.OpenPopup(fa.FILE_LINES .. su8' Режим выдачи лицензий ' .. fa.FILE_LINES) end
+                        function() imgui.OpenPopup(fa.FILE_LINES .. su8' Режим выдачи лицензий ' .. fa.FILE_LINES) end,
+                        "В данный момент функция на доработке"
                     )
                     imgui.Separator()
                     imgui.EndChild()
@@ -17891,107 +21053,108 @@ function render_fractions_functions()
                 settings.gov,
                 "anti_trivoga"
             )
-            local zeks_cmd = get_custom_cmd('zeks')
-            render_assist_item(
-                "Кастомная менюшка /" .. zeks_cmd,
-                "Выводит список заключенных на экран, чтобы не открывать каждый раз /" .. zeks_cmd,
-                settings.gov,
-                "custom_zeks"
-            )
-            render_assist_item(
-                "Автообновление менюшки /" .. zeks_cmd,
-                "Автоматически (раз в " .. tostring(settings.gov.zeks_update_period or 10) .. " секунд) обновляет список менюшки /" .. zeks_cmd .. "\n\nДля настройки интервала используйте шестерёнку справа.",
-                settings.gov,
-                "auto_update_zeks",
-                false,
-                function()
-                    MODULE.Zeks = MODULE.Zeks or {}
-                    if not MODULE.Zeks.update_period_slider then
-                        MODULE.Zeks.update_period_slider = imgui.new.int(settings.gov.zeks_update_period or 10)
-                    else
-                        MODULE.Zeks.update_period_slider[0] = settings.gov.zeks_update_period or 10
-                    end
-                    imgui.OpenPopup(fa.GEAR .. su8' Интервал обновления списка заключенных ' .. fa.GEAR)
-                end
-            )
-            
-            if imgui.BeginPopupModal(fa.GEAR .. su8' Интервал обновления списка заключенных ' .. fa.GEAR, _, popup_flags) then
-                change_dpi()
-                imgui.PushItemWidth(300 * dpi)
-                imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Интервал авто-обновления (с):')
-                imgui.SliderInt('##zeks_update_period', MODULE.Zeks.update_period_slider, 5, 60)
-                imgui.PopItemWidth()
-                imgui.Separator()
-                imgui.TextDisabled(su8'Текущая задержка: ' .. tostring(settings.gov.zeks_update_period or 10) .. ' сек.')
-                imgui.Separator()
-                if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then
-                    imgui.CloseCurrentPopup()
-                end
-                imgui.SameLine()
-                if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
-                    settings.gov.zeks_update_period = MODULE.Zeks.update_period_slider[0]
-                    save_settings()
-                    notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Интервал обновления списка заключенных сохранён.', message_color)
-                    imgui.CloseCurrentPopup()
-                end
-				imgui.PopFont()
-                imgui.EndPopup()
-            end
             imgui.Separator()
             imgui.EndChild()
         end
         
-    elseif isMode('fd') then
-        if imgui.BeginChild('##fd_assist', child_size_big, true) then
-            first_render_assist_gui()
-            render_assist_item(
-                "Доклад про принятие пожара",
-                "Автодоклад в рацию /r о принятии пожара из списка /fires и выезде к нему.",
-                settings.fd.doklads,
-                "togo"
-            )
-            render_assist_item(
-                "Доклад про прибытие на пожар",
-                "Автодоклад в рацию /r о прибытии в зону пожара.",
-                settings.fd.doklads,
-                "here"
-            )
-            render_assist_item(
-                "Доклад про тушение пожара",
-                "Автодоклад в рацию /r об устранении очагов пожара.",
-                settings.fd.doklads,
-                "fire",
-                true
-            )
-            render_assist_item(
-                "Доклад про носилки",
-                "Автодоклад в рацию /r о наличии носилок в зоне пожара.",
-                settings.fd.doklads,
-                "stretcher",
-                true
-            )
-            render_assist_item(
-                "Доклад про пострадавшего",
-                "Автодоклад в рацию /r о спасении пострадавшего в зоне пожара.",
-                settings.fd.doklads,
-                "npc_save",
-                true
-            )
-            render_assist_item(
-                "Доклад про завершение пожара",
-                "Автодоклад в рацию /r о полном завершении пожара.",
-                settings.fd.doklads,
-                "file_end"
-            )
-            render_assist_item(
-                "Доклад про сбор палатки",
-                "Автодоклад в рацию /r о сборе палатки после пожара.",
-                settings.fd.doklads,
-                "tent"
-            )
-            imgui.Separator()
-            imgui.EndChild()
-        end
+	elseif isMode('fd') then
+		if imgui.BeginChild('##fd_assist', child_size_big, true) then
+			first_render_assist_gui()
+			render_assist_item(
+				"Автоматический доклад на пожаре",
+				"Единый автодоклад в рацию /r по всем этапам пожара: выезд, прибытие, тушение, носилки, пострадавший, завершение и сбор палатки.\nКаждый этап включается отдельно в шестерёнке справа, там же открывается редактор текстов докладов.",
+				settings.fd,
+				"auto_doklad",
+				false,
+				function()
+					MODULE.FdDokladUI = MODULE.FdDokladUI or {}
+					imgui.OpenPopup(fa.GEAR .. su8' Автоматический доклад на пожаре ' .. fa.GEAR)
+				end
+			)
+			if imgui.BeginPopupModal(fa.GEAR .. su8' Автоматический доклад на пожаре ' .. fa.GEAR, nil, popup_flags) then
+				change_dpi()
+				local ui = MODULE.FdDokladUI
+				ui.cb = ui.cb or {}
+				local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+				local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+				local master = settings.fd.auto_doklad ~= false
+				local content_w = 420 * dpi
+				imgui.Dummy(imgui.ImVec2(content_w, 0))
+
+				imgui.Text(fa.FIRE .. su8' Этапы автодоклада:')
+				imgui.SameLine()
+				if master then
+					imgui.TextColored(green, su8'включён')
+				else
+					imgui.TextColored(gray, su8'выключен')
+				end
+				imgui.Separator()
+
+				local rows = {
+					{ key = 'togo',      icon = fa.TRUCK,        label = 'Выезд на пожар' },
+					{ key = 'here',      icon = fa.LOCATION_DOT, label = 'Прибытие на пожар' },
+					{ key = 'fire',      icon = fa.FIRE_EXTINGUISHER, label = 'Ликвидация очагов' },
+					{ key = 'stretcher', icon = fa.BED,          label = 'Носилки' },
+					{ key = 'npc_save',  icon = fa.HEART,        label = 'Помощь пострадавшему' },
+					{ key = 'file_end',  icon = fa.CHECK,        label = 'Полная ликвидация' },
+					{ key = 'tent',      icon = fa.CAMPGROUND,   label = 'Сбор палатки' },
+				}
+				local enabled_count = 0
+				for _, row in ipairs(rows) do
+					if settings.fd.doklads[row.key] ~= false then enabled_count = enabled_count + 1 end
+				end
+				imgui.TextDisabled(su8('Активно этапов: ' .. enabled_count .. ' из ' .. #rows))
+				imgui.Spacing()
+
+				imgui.Columns(2, '##fd_dok_cols', false)
+				for i, row in ipairs(rows) do
+					if i == math.ceil(#rows / 2) + 1 then imgui.NextColumn() end
+					if not ui.cb[row.key] then
+						ui.cb[row.key] = imgui.new.bool(settings.fd.doklads[row.key] ~= false)
+					end
+					ui.cb[row.key][0] = settings.fd.doklads[row.key] ~= false
+					local off = (not master) or (not ui.cb[row.key][0])
+					if off then
+						imgui.PushStyleColor(imgui.Col.Text, gray)
+						imgui.PushStyleColor(imgui.Col.CheckMark, gray)
+					end
+					if imgui.Checkbox(row.icon .. su8(' ' .. row.label) .. '##fd_dok_' .. row.key, ui.cb[row.key]) then
+						if master then
+							settings.fd.doklads[row.key] = ui.cb[row.key][0]
+							save_settings()
+						else
+							ui.cb[row.key][0] = not ui.cb[row.key][0]
+						end
+					end
+					if off then imgui.PopStyleColor(2) end
+					if not master and imgui.IsItemHovered() then
+						imgui.SetTooltip(su8'Включите мастер-тумблер «Автоматический доклад на пожаре» в списке ассистента.')
+					end
+				end
+				imgui.Columns(1)
+
+				imgui.Separator()
+				local half = imgui.GetMiddleButtonX(2)
+				if imgui.Button(fa.PEN_TO_SQUARE .. su8' Редактор докладов', imgui.ImVec2(half, 25 * dpi)) then
+					MODULE.ReportEditor = MODULE.ReportEditor or {}
+					MODULE.ReportEditor.kind = 'fires'
+					MODULE.ReportEditor.sel = 0
+					MODULE.ReportEditor.sel_type = 'builtin'
+					MODULE.ReportEditor.bevent = FIRE_REPORT_EVENTS[1].key
+					MODULE.ReportEditor.want_open = true
+					MODULE.ReportEditor.want_load = true
+					imgui.CloseCurrentPopup()
+				end
+				imgui.SameLine()
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##fd_dok_close', imgui.ImVec2(half, 25 * dpi)) then
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			end
+			imgui.Separator()
+			imgui.EndChild()
+		end
         
     elseif isMode('ins') then
         if imgui.BeginChild('##ins_assist', child_size_big, true) then
@@ -18014,8 +21177,17 @@ function render_fractions_functions()
                 "Автоматические нажатия при работе в 1 кабинете.\n\nМОЖЕТ БЫТЬ ЗАПРЕЩЕНО НА НЕКОТОРЫХ СЕРВЕРАХ! УТОЧНЯЙТЕ В /REPORT",
                 settings.general,
                 "auto_clicker",
-                true
-            )
+				true,
+				function()
+					MODULE.ClickerDelay = MODULE.ClickerDelay or {}
+					if not MODULE.ClickerDelay.slider then
+						MODULE.ClickerDelay.slider = imgui.new.int(settings.general.clicker_delay)
+					else
+						MODULE.ClickerDelay.slider[0] = settings.general.clicker_delay
+					end
+					MODULE.ClickerDelay.open_popup = true
+				end
+			)
             if not IS_MOBILE then
                 render_assist_item(
                     "Подсказки конвертов (2 каб)",
@@ -18078,7 +21250,7 @@ function render_fractions_functions()
             if MODULE.ClickerDelay and MODULE.ClickerDelay.slider then
                 settings.general.clicker_delay = MODULE.ClickerDelay.slider[0]
                 save_settings()
-                sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}КД кликера сохранён.', message_color)
+                notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}КД кликера сохранён.', message_color)
             end
             imgui.CloseCurrentPopup()
         end
@@ -18086,7 +21258,77 @@ function render_fractions_functions()
         imgui.EndPopup()
     end
 end
---------------------------------------------[ MEMBERS ]----------------------------------------------
+-----------------------------------------------[ CI ]------------------------------------------------
+local function background_dim_color(alpha_override)
+    local alpha = alpha_override or ((settings.ui.background_transparent or 75) / 100)
+    local c = imgui.GetStyle().Colors[imgui.Col.WindowBg]
+    if c then return imgui.ImVec4(c.x, c.y, c.z, alpha) end
+    local th = settings.ui.theme
+    if th == 2 then
+        return imgui.ImVec4(0.92, 0.92, 0.95, alpha)
+    elseif th == 0 and MODULE.Main and MODULE.Main.mmcolor then
+        local m = MODULE.Main.mmcolor
+        return imgui.ImVec4(m[0], m[1], m[2], alpha)
+    end
+    return imgui.ImVec4(0.06, 0.06, 0.08, alpha)
+end
+
+function draw_dim_background(id)
+	if type(background_dim_color) ~= 'function' then return end
+	local dsx, dsy = sizeX, sizeY
+	local d = imgui.GetIO().DisplaySize
+	if d and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
+	local PAD = 200
+	local st = imgui.GetStyle()
+	local old_round, old_border = st.WindowRounding, st.WindowBorderSize
+	st.WindowRounding, st.WindowBorderSize = 0, 0
+	imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
+	imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
+	imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
+	imgui.Begin(id, nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
+	imgui.End()
+	imgui.PopStyleColor()
+	st.WindowRounding, st.WindowBorderSize = old_round, old_border
+end
+
+local _fit_cache, _fit_n = {}, 0
+local function fit_text(text, max_w)
+	local w = math.floor(max_w)
+	local by_w = _fit_cache[w]
+	if not by_w then by_w = {}; _fit_cache[w] = by_w end
+	local hit = by_w[text]
+	if hit then return hit[1], hit[2] end
+	local out, trunc = text, false
+	if imgui.CalcTextSize(text).x > max_w then
+		trunc = true
+		local lo, hi = 1, #text
+		while lo < hi do
+			local mid = math.floor((lo + hi + 1) / 2)
+			if imgui.CalcTextSize(text:sub(1, mid) .. '...').x <= max_w then lo = mid else hi = mid - 1 end
+		end
+		local cut = lo
+		while cut > 1 do
+			local b = text:byte(cut + 1)
+			if not b or b < 0x80 or b >= 0xC0 then break end
+			cut = cut - 1
+		end
+		out = text:sub(1, cut) .. '...'
+	end
+	if _fit_n > 2000 then _fit_cache, _fit_n = {}, 0; by_w = {}; _fit_cache[w] = by_w end
+	by_w[text] = { out, trunc }
+	_fit_n = _fit_n + 1
+	return out, trunc
+end
+
+function org_format_time(sec)
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then return string.format('%dч %dм %dс', h, m, s)
+	elseif m > 0 then return string.format('%dм %dс', m, s)
+	else return string.format('%dс', s) end
+end
+
 MODULE._net_ui_ts = MODULE._net_ui_ts or {}
 local function network_ui_tick(key, period)
     if settings.general.disable_device_data then return end
@@ -18095,12 +21337,14 @@ local function network_ui_tick(key, period)
     local now = os.time()
     if now - (MODULE._net_ui_ts[key] or 0) < (period or 60) then return end
     MODULE._net_ui_ts[key] = now
-    pcall(net.fetch_crowns)
+    net.fetch_crowns()
 end
+
 local function clean_member_nick(nick)
 	local n = tostring(nick or ''):gsub('^%s+', ''):gsub('%s+$', '')
 	return n:match('^%[[^%]]*%]%s*(.+)$') or n
 end
+--------------------------------------------[ MEMBERS ]----------------------------------------------
 local MEMBERS_SORTS = {
 	{ name = u8'По рангу',     key = function(v) return tonumber(v.rank_number) or 0 end },
 	{ name = u8'По нику',      key = function(v) return (v.nick or ''):rlower() end },
@@ -18120,23 +21364,9 @@ imgui.OnFrame(
 		}
 	end
 	local MU = MODULE.MembersUI
-	if type(background_dim_color) == 'function' then
-		local dsx, dsy = sizeX, sizeY
-		pcall(function() local d = imgui.GetIO().DisplaySize; if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end end)
-		local PAD = 200; local stg = imgui.GetStyle()
-		local old_round, old_border = nil, nil
-		pcall(function() old_round = stg.WindowRounding end); pcall(function() old_border = stg.WindowBorderSize end)
-		pcall(function() stg.WindowRounding = 0 end); pcall(function() stg.WindowBorderSize = 0 end)
-		imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-		imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-		imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-		imgui.Begin('##dim_members', nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-		imgui.End(); imgui.PopStyleColor()
-		pcall(function() if old_round then stg.WindowRounding = old_round end end)
-		pcall(function() if old_border then stg.WindowBorderSize = old_border end end)
-	end
+	draw_dim_background('##dim_members')
 	if #MODULE.Members.all == 0 then
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка, список сотрудников пустой!', message_color)
+		net_toast('Список сотрудников пуст - обновите /members.', { tone = 'err', title = 'Сотрудники', icon = 'USERS', sound = true })
 		MODULE.Members.Window[0] = false
 		return
 	end
@@ -18173,6 +21403,7 @@ imgui.OnFrame(
 	change_dpi()
 	if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
 		MODULE.Members.Window[0] = false
+        MODULE.Members.open_requested = false
 	end
 	local function draw_members_table()
 		local function col_header(label, width, mode)
@@ -18209,6 +21440,7 @@ imgui.OnFrame(
 		local my_id = tonumber((select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)))) or -1
 		local my_nick = (modules.player.data and modules.player.data.nick) or ''
 		if my_nick == '' and my_id >= 0 then my_nick = sampGetPlayerNickname(my_id) or '' end
+		local crown_w_full = imgui.CalcTextSize(fa.CROWN).x + 4 * dpi
 		
 		for _, v in ipairs(list) do
 			local clean_nick = clean_member_nick(v.nick)
@@ -18234,7 +21466,7 @@ imgui.OnFrame(
 			if afk_sec > 0 then
 				text = text .. (afk_sec < 60 and su8(' [AFK ' .. afk_sec .. 'с]') or su8(' [AFK ' .. math.floor(afk_sec / 60) .. 'м]'))
 			end
-			local crown_w = helper_crown and (imgui.CalcTextSize(fa.CROWN).x + 4 * dpi) or 0
+			local crown_w = helper_crown and crown_w_full or 0
 			local text_w = imgui.CalcTextSize(text).x
 			local total_w = crown_w + text_w
 			local col_off = imgui.GetColumnOffset()
@@ -18269,13 +21501,9 @@ imgui.OnFrame(
 			elseif type(v.info) == 'string' and v.info ~= '' and v.info ~= '-' then full_text, draw_col = v.info, imgui.ImVec4(1, 0.231, 0.231, 1) end
 			local info_w = 90 * dpi
 			if full_text then
-				local t = full_text
-				if imgui.CalcTextSize(u8(t)).x > info_w then
-					while #t > 1 and imgui.CalcTextSize(u8(t) .. '...').x > info_w do t = t:sub(1, #t - 1) end
-					t = t .. '...'
-				end
-				imgui.CenterColumnColorText(draw_col, u8(t))
-				local truncated = (t ~= full_text)
+				local full_u8 = u8(full_text)
+				local t, truncated = fit_text(full_u8, info_w)
+				imgui.CenterColumnColorText(draw_col, t)
 				if is_restrict then
 					if imgui.IsItemHovered() then imgui.SetTooltip(u8('Кастомная пометка недоступна')) end
 				else
@@ -18360,7 +21588,7 @@ imgui.OnFrame(
 			end
 			save_module('members'); imgui.CloseCurrentPopup()
 		end
-		imgui.End()
+		imgui.EndPopup()
 	end
 	imgui.PopFont()
 	imgui.End()
@@ -18376,6 +21604,7 @@ local ORG_SORTS = {
 imgui.OnFrame(
 	function() return MODULE.OrgLists.Window[0] end,
 	function(player)
+		draw_dim_background('##dim_orglists')
 		local md = modules.orglists.data
 		local kind = MODULE.OrgLists.info.kind
 		if kind ~= 'leaders' and kind ~= 'zams' then kind = 'leaders' end
@@ -18440,12 +21669,9 @@ imgui.OnFrame(
 			MODULE.OrgLists.current_token = token
 			lua_thread.create(function()
 				wait(50)
-				if MODULE.OrgLists.info.check and MODULE.OrgLists.info.kind == kind and MODULE.OrgLists.current_token == token then 
-					sampSendChat('/' .. kind) 
-				end
-			end)
-			lua_thread.create(function()
-				wait(5000)
+				if not (MODULE.OrgLists.info.check and MODULE.OrgLists.info.kind == kind and MODULE.OrgLists.current_token == token) then return end
+				sampSendChat('/' .. kind)
+				wait(4950)
 				if MODULE.OrgLists.info.check and MODULE.OrgLists.info.kind == kind and MODULE.OrgLists.current_token == token then
 					MODULE.OrgLists.info.check = false
 					MODULE.OrgLists.upd.check = false
@@ -18489,18 +21715,6 @@ imgui.OnFrame(
 			local my_id = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)) or -1
 			local myNick = sampGetPlayerNickname(my_id) or ""
 			local myNickClean = myNick:gsub("{%x%x%x%x%x%x}", "")
-			local function formatTime(sec)
-				local h = math.floor(sec / 3600)
-				local m = math.floor((sec % 3600) / 60)
-				local s = sec % 60
-				if h > 0 then
-					return string.format("%dч %dм %dс", h, m, s)
-				elseif m > 0 then
-					return string.format("%dм %dс", m, s)
-				else
-					return string.format("%dс", s)
-				end
-			end
 			local row_idx = 0
 			for _, v in ipairs(list) do
 				row_idx = row_idx + 1
@@ -18515,15 +21729,13 @@ imgui.OnFrame(
 				local clean_nick = v.nick:gsub("{%x%x%x%x%x%x}", ""):gsub("^%[[^%]]*%]%s*", "")
 				local is_network_user = false
 				if not settings.general.disable_device_data and type(MODULE.Network) == 'table' and type(MODULE.Network.is_user) == 'function' then
-					local ok, res = pcall(MODULE.Network.is_user, clean_nick)
-					if ok then is_network_user = res end
+					is_network_user = MODULE.Network.is_user(clean_nick) == true
 				end
 				local is_self = (tonumber(v.id) == my_id) or (clean_nick == myNickClean)
 				local crown_show = is_self or is_network_user
 				local crown_banned = false
 				if type(MODULE.Network) == 'table' and type(MODULE.Network.is_banned_user) == 'function' then
-					local ok_ban, is_ban = pcall(MODULE.Network.is_banned_user, clean_nick)
-					if ok_ban then crown_banned = is_ban end
+					crown_banned = MODULE.Network.is_banned_user(clean_nick) == true
 				end
 				local crown_str = (crown_show and fa.CROWN) and (fa.CROWN .. " ") or ""
 				local nick_str = u8(v.nick)
@@ -18551,12 +21763,7 @@ imgui.OnFrame(
 						org_col = imgui.ImVec4(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, 1.0)
 					end
 				end
-				local max_w = 260 * dpi
-				if imgui.CalcTextSize(u8(org)).x > max_w then
-					while #org > 1 and imgui.CalcTextSize(u8(org .. '...')).x > max_w do org = org:sub(1, #org - 1) end
-					org = org .. '...'
-				end
-				ol_center(org_col, u8(org), true)
+				ol_center(org_col, fit_text(u8(org), 260 * dpi), true)
 				imgui.NextColumn()
 				local phone_str = tostring(v.phone or '-')
 				ol_center(nil, u8(phone_str))
@@ -18575,7 +21782,7 @@ imgui.OnFrame(
 					end
 				end
 				imgui.NextColumn()
-				local afk_display = (afk_sec <= 0) and 'НЕТ' or formatTime(afk_sec)
+				local afk_display = (afk_sec <= 0) and 'НЕТ' or org_format_time(afk_sec)
 				ol_center(afk_col, u8(afk_display), true)
 				imgui.Columns(1)
 				local y1 = imgui.GetCursorScreenPos().y
@@ -18607,31 +21814,7 @@ imgui.OnFrame(
 		function() return MODULE.GiveRank.Window[0] end,
 		function(player)
 			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-			if type(background_dim_color) == 'function' then
-				local dsx, dsy = sizeX, sizeY
-				pcall(function()
-					local d = imgui.GetIO().DisplaySize
-					if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-				end)
-				local PAD = 200
-				local st = imgui.GetStyle()
-				local old_round, old_border = nil, nil
-				pcall(function() old_round  = st.WindowRounding  end)
-				pcall(function() old_border = st.WindowBorderSize end)
-				pcall(function() st.WindowRounding  = 0 end)
-				pcall(function() st.WindowBorderSize = 0 end)
-				imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-				imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-				imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-				imgui.Begin('##dim_giverank', nil,
-					imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-					imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-					imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-				imgui.End()
-				imgui.PopStyleColor()
-				pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-				pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-			end
+			draw_dim_background('##dim_giverank')
 			imgui.Begin(getHelperIcon().." Arizona Helper Unlimited " .. getHelperIcon() .. "##rank", nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize)
 			change_dpi()
 			imgui.CenterText(u8'Выберите ранг для '.. u8(sampGetPlayerNickname(MODULE.GiveRank.player_id)) .. ':')
@@ -18657,31 +21840,7 @@ if not (isMode('ghetto') or isMode('mafia')) then
 	imgui.OnFrame(
 		function() return MODULE.Sobes.Window[0] end,
 		function(player)
-			if type(background_dim_color) == 'function' then
-				local dsx, dsy = sizeX, sizeY
-				pcall(function()
-					local d = imgui.GetIO().DisplaySize
-					if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-				end)
-				local PAD = 200
-				local st = imgui.GetStyle()
-				local old_round, old_border = nil, nil
-				pcall(function() old_round  = st.WindowRounding  end)
-				pcall(function() old_border = st.WindowBorderSize end)
-				pcall(function() st.WindowRounding  = 0 end)
-				pcall(function() st.WindowBorderSize = 0 end)
-				imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-				imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-				imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-				imgui.Begin('##dim_sobes', nil,
-					imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-					imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-					imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-				imgui.End()
-				imgui.PopStyleColor()
-				pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-				pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-			end
+			draw_dim_background('##dim_sobes')
 			if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
 				MODULE.Sobes.Window[0] = false
 			end
@@ -18798,12 +21957,12 @@ if not (isMode('ghetto') or isMode('mafia')) then
 				imgui.PopFont()
 				imgui.End()
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Произошла ошибка, ID игрока недействителен!', message_color)
+				net_toast('ID игрока недействителен или он вышел из сети.', { tone = 'err', title = 'Собеседование', icon = 'USER_SLASH', sound = true })
 				MODULE.Sobes.Window[0] = false
 			end
 		end
 	)
-imgui.OnFrame(
+	imgui.OnFrame(
 		function() return MODULE.Departament.Window[0] end,
 		function(player)
 			local dpi = settings.ui.dpi
@@ -18844,19 +22003,30 @@ imgui.OnFrame(
 												imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 												if imgui.BeginPopupModal(fa.GEAR .. u8' Выберите что именно нужно сделать ' .. fa.GEAR .. '##' .. i, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 													change_dpi()
-													if imgui.ItemSelector(u8'', { u8'Использовать тег', u8'Удалить тег' }, MODULE.Departament.selector.tag, 200 * dpi) then
-														local bool = (MODULE.Departament.selector.tag[0] ~= 2)
-														if bool then
-															imgui.StrCopy(input_var, u8(tag))
-														else
-															table.remove(tags, i)
-															notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Тег удалён.', message_color)
-														end
+													local dep_bw, dep_bh = 200 * dpi, 26 * dpi
+													local function dep_choice(label, id, base)
+														imgui.PushStyleColor(imgui.Col.Button, base)
+														imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, base.x * 1.3), math.min(1, base.y * 1.3), math.min(1, base.z * 1.3), 1))
+														imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(base.x * 0.75, base.y * 0.75, base.z * 0.75, 1))
+														imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+														local clicked = imgui.Button(label .. '##' .. id, imgui.ImVec2(dep_bw, dep_bh))
+														imgui.PopStyleColor(4)
+														return clicked
+													end
+													if dep_choice(u8'Использовать тег', 'dep_tag_use_' .. i, imgui.ImVec4(0.16, 0.42, 0.80, 1)) then
+														imgui.StrCopy(input_var, u8(tag))
+														save_module('departament')
+														imgui.CloseCurrentPopup()
+													end
+													imgui.SameLine()
+													if dep_choice(u8'Удалить тег', 'dep_tag_del_' .. i, imgui.ImVec4(0.55, 0.20, 0.20, 1)) then
+														table.remove(tags, i)
+														notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Тег удалён.', message_color)
 														save_module('departament')
 														imgui.CloseCurrentPopup()
 													end
 													imgui.PopFont()
-													imgui.End()
+													imgui.EndPopup()
 												end
 											end
 											if imgui.Button(visible .. '##' .. i) then
@@ -18873,8 +22043,8 @@ imgui.OnFrame(
 											next_x = nil
 										end
 									end
-									imgui.EndChild()
 								end
+								imgui.EndChild()
 								if is_custom then
 									imgui.Separator()
 									if imgui.Button(fa.CIRCLE_PLUS .. u8' Добавить тег##depAddTag', imgui.ImVec2(-1, 25 * dpi)) then
@@ -18897,7 +22067,7 @@ imgui.OnFrame(
 											save_module('departament')
 											imgui.CloseCurrentPopup()
 										end
-										imgui.End()
+										imgui.EndPopup()
 									end
 								end
 								imgui.EndTabItem()
@@ -18916,7 +22086,7 @@ imgui.OnFrame(
 						settings.windows_pos[pos_key] = { x = posX, y = posY }; save_settings()
 					end
 					imgui.PopFont()
-					imgui.End()
+					imgui.EndPopup()
 				else
 					MODULE.Departament.popup_pos_applied[applied_key] = false
 				end
@@ -18953,21 +22123,32 @@ imgui.OnFrame(
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 								if imgui.BeginPopupModal(fa.GEAR .. u8' Выберите что именно нужно сделать ' .. fa.GEAR .. '##' .. i, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 									change_dpi()
-									if imgui.ItemSelector(u8'', { u8'Использовать частоту', u8'Удалить частоту' }, MODULE.Departament.selector.fm, 200 * dpi) then
-										local bool = (MODULE.Departament.selector.fm[0] ~= 2)
-										if bool then
-											imgui.StrCopy(MODULE.Departament.fm, u8(tag))
-											modules.departament.data.dep_fm = u8:decode(ffi.string(MODULE.Departament.fm))
-											notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Частота установлена.', message_color)
-										else
-											table.remove(modules.departament.data.dep_fms, i)
-											notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Частота удалена.', message_color)
-										end
+									local fm_bw, fm_bh = 200 * dpi, 26 * dpi
+									local function fm_choice(label, id, base)
+										imgui.PushStyleColor(imgui.Col.Button, base)
+										imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, base.x * 1.3), math.min(1, base.y * 1.3), math.min(1, base.z * 1.3), 1))
+										imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(base.x * 0.75, base.y * 0.75, base.z * 0.75, 1))
+										imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+										local clicked = imgui.Button(label .. '##' .. id, imgui.ImVec2(fm_bw, fm_bh))
+										imgui.PopStyleColor(4)
+										return clicked
+									end
+									if fm_choice(u8'Использовать частоту', 'dep_fm_use_' .. i, imgui.ImVec4(0.16, 0.42, 0.80, 1)) then
+										imgui.StrCopy(MODULE.Departament.fm, u8(tag))
+										modules.departament.data.dep_fm = u8:decode(ffi.string(MODULE.Departament.fm, 32):match('^[^%z]*') or '')
+										notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Частота установлена.', message_color)
+										save_module('departament')
+										imgui.CloseCurrentPopup()
+									end
+									imgui.SameLine()
+									if fm_choice(u8'Удалить частоту', 'dep_fm_del_' .. i, imgui.ImVec4(0.55, 0.20, 0.20, 1)) then
+										table.remove(modules.departament.data.dep_fms, i)
+										notify('radio', '[' .. CHAT_PREFIX .. '] {ffffff}Частота удалена.', message_color)
 										save_module('departament')
 										imgui.CloseCurrentPopup()
 									end
 									imgui.PopFont()
-									imgui.End()
+									imgui.EndPopup()
 								end
 								if imgui.Button(visible .. '##' .. i) then
 									imgui.OpenPopup(fa.GEAR .. u8' Выберите что именно нужно сделать ' .. fa.GEAR .. '##' .. i)
@@ -18980,8 +22161,8 @@ imgui.OnFrame(
 						if shown == 0 then
 							imgui.TextDisabled(u8'Нет частот.')
 						end
-					imgui.EndChild()
 					end
+					imgui.EndChild()
 					imgui.Separator()
 					if imgui.Button(fa.CIRCLE_PLUS .. u8' Добавить частоту', imgui.ImVec2(-1, 25 * dpi)) then
 						imgui.OpenPopup(fa.TAG .. u8' Добавление новой частоты##2')
@@ -19003,7 +22184,7 @@ imgui.OnFrame(
 							save_module('departament')
 							imgui.CloseCurrentPopup()
 						end
-						imgui.End()
+						imgui.EndPopup()
 					end
 					if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##fm_close', imgui.ImVec2(-1, 25 * dpi)) then
 						imgui.CloseCurrentPopup()
@@ -19013,35 +22194,12 @@ imgui.OnFrame(
 						settings.windows_pos.dep_fm_menu = { x = posX, y = posY }; save_settings()
 					end
 					imgui.PopFont()
-					imgui.End()
+					imgui.EndPopup()
 				else
 					MODULE.Departament.popup_pos_applied['fm'] = false
 				end
 			end
-			if type(background_dim_color) == 'function' then
-				local dsx, dsy = sizeX, sizeY
-				pcall(function()
-					local d = imgui.GetIO().DisplaySize
-					if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-				end)
-				local PAD = 200
-				local old_round, old_border = nil, nil
-				pcall(function() old_round  = st.WindowRounding  end)
-				pcall(function() old_border = st.WindowBorderSize end)
-				pcall(function() st.WindowRounding  = 0 end)
-				pcall(function() st.WindowBorderSize = 0 end)
-				imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-				imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-				imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-				imgui.Begin('##dim_dep', nil,
-					imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-					imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-					imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-				imgui.End()
-				imgui.PopStyleColor()
-				pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-				pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-			end
+			draw_dim_background('##dim_dep')
 			settings.windows_pos.dep_menu = settings.windows_pos.dep_menu or { x = sizeX / 2 - 250, y = sizeY / 2 - 160 }
 			imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.dep_menu.x, settings.windows_pos.dep_menu.y), imgui.Cond.FirstUseEver)
 			imgui.SetNextWindowSize(imgui.ImVec2(WIN_W, 0), imgui.Cond.Always)
@@ -19226,7 +22384,7 @@ imgui.OnFrame(
 			imgui.PopFont()
 			imgui.End()
 		end
-	)
+	)	
 	local BUILDING_EXIT_THRESHOLD = 5
 	imgui.OnFrame(function() return MODULE.Afind and MODULE.Afind.active end, function(player)
 		safery_disable_cursor(player)
@@ -19234,7 +22392,7 @@ imgui.OnFrame(
 		local now = os.time()
 		if now - (MODULE.Afind.last_building_msg or now) >= BUILDING_EXIT_THRESHOLD then
 			MODULE.Afind.in_building = false
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Игрок ' .. message_color_hex .. (MODULE.Afind.target_nick or "") .. '[' .. tostring(MODULE.Afind.target_id or -1) .. '] {ffffff}покинул здание, геопозиция установлена.', message_color)
+			net_toast((MODULE.Afind.target_nick or '') .. '[' .. tostring(MODULE.Afind.target_id or -1) .. '] покинул здание - геопозиция установлена.', { tone = 'ok', title = 'Авто-поиск', icon = 'LOCATION_DOT' })
 		end
 	end)
 	function update_post_codes()
@@ -19256,134 +22414,133 @@ imgui.OnFrame(
 	end
 	MODULE.Post.ComboCode[0] = idx
 end
-	imgui.OnFrame(
-		function() return MODULE.Post.Window[0] end,
-		function(player)
-			settings.windows_pos.post_menu = settings.windows_pos.post_menu
-				or { x = sizeX / 2 - 170, y = sizeY / 2 - 110 }
-			imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.post_menu.x, settings.windows_pos.post_menu.y), imgui.Cond.FirstUseEver)
-			imgui.Begin(getHelperIcon() .. u8" Arizona Helper Unlimited " .. getHelperIcon() .. '##post_info_menu', MODULE.Post.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
-			change_dpi()
-			safery_disable_cursor(player)
-			update_post_codes()
-			if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+imgui.OnFrame(
+	function() return MODULE.Post.Window[0] end,
+	function(player)
+		settings.windows_pos.post_menu = settings.windows_pos.post_menu
+			or { x = sizeX / 2 - 170, y = sizeY / 2 - 110 }
+		imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.post_menu.x, settings.windows_pos.post_menu.y), imgui.Cond.FirstUseEver)
+		imgui.Begin(getHelperIcon() .. u8" Arizona Helper Unlimited " .. getHelperIcon() .. '##post_info_menu', MODULE.Post.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
+		change_dpi()
+		safery_disable_cursor(player)
+		update_post_codes()
+		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+			MODULE.Post.Window[0] = false
+		end
+		local dpi = settings.ui.dpi
+		local st = imgui.GetStyle()
+		local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
+		local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+		local content_w = 220 * dpi
+		local function render_code_picker()
+			imgui.SameLine()
+			if imgui.SmallButton(fa.GEAR .. '##post_code_btn') then
+				imgui.OpenPopup('##post_select_code')
+			end
+			if imgui.BeginPopup('##post_select_code') then
+				imgui.PushItemWidth(150 * dpi)
+				if imgui.Combo('##post_code', MODULE.Post.ComboCode, MODULE.Post.ImItemsCode, #MODULE.Post.codes) then
+					MODULE.Post.code = MODULE.Post.codes[MODULE.Post.ComboCode[0] + 1]
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopItemWidth()
+				imgui.EndPopup()
+			end
+		end
+		ol_text(accent, fa.BUILDING_SHIELD .. u8' ПОСТ')
+		imgui.SameLine()
+		if MODULE.Post.active then
+			ol_text(green, fa.CIRCLE_CHECK .. u8' НА ПОСТУ')
+		else
+			ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), fa.CIRCLE .. u8' НЕ НА ПОСТУ')
+		end
+		imgui.Separator()
+		imgui.Dummy(imgui.ImVec2(content_w, 0))
+		imgui.SetCursorPosY(imgui.GetCursorPosY() - st.ItemSpacing.y)
+		if MODULE.Post.active then
+			ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Пост: ')
+			imgui.SameLine()
+			ol_text(nil, u8(MODULE.Binder.tag.get_post_name()))
+			ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Время: ')
+			imgui.SameLine()
+			ol_text(accent, u8(MODULE.Binder.tag.get_post_time()))
+			ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Состояние: ')
+			imgui.SameLine()
+			ol_text(green, u8(MODULE.Binder.tag.get_post_code()))
+			render_code_picker()
+			if settings.general.auto_doklad_post then
+				local period_sec = math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
+				local ad = MODULE.Post.auto_doklad
+				local time_left = (ad.next_at or (os.time() + period_sec)) - os.time()
+				if time_left < 0 then time_left = 0 end
+				local prog = 1 - math.min(1, math.max(0, time_left / math.max(1, period_sec)))
+				imgui.ProgressBar(prog, imgui.ImVec2(-1, 18 * dpi), string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60))
+				if imgui.IsItemHovered() then imgui.SetTooltip(u8('Следующий авто-доклад через ' .. string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60) .. '. Отсчёт кратен периоду от начала поста.')) end
+			else
+				local report_busy = MODULE.Binder.state.isActive == true
+				if report_busy then
+					imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+				end
+				if imgui.Button(fa.WALKIE_TALKIE .. u8(' Доклад##post'), imgui.ImVec2(-1, 25 * dpi)) and not report_busy then
+					report_send('post', 'report')
+					MODULE.Post.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
+				end
+				if report_busy then
+					imgui.PopStyleColor(2)
+					if imgui.IsItemHovered() then imgui.SetTooltip(u8'Дождитесь завершения текущей отыгровки.') end
+				end
+			end
+			if imgui.Button(fa.CIRCLE_STOP .. u8(' Конец поста##post'), imgui.ImVec2(-1, 25 * dpi)) then
+				lua_thread.create(function()
+					MODULE.Post.Window[0] = false
+					MODULE.Post.active = false
+					MODULE.Post.auto_doklad.next_at = nil
+					report_send('post', 'end')
+					MODULE.Post.time = 0
+					MODULE.Post.start_time = 0
+					MODULE.Post.current_time = 0
+					local lssd = MODULE.Post._code_org == 'lssd'
+					MODULE.Post.code = lssd and 'RFR' or 'CODE 4'
+					MODULE.Post.ComboCode[0] = lssd and 0 or 5
+				end)
+			end
+		else
+			player.HideCursor = false
+			imgui.PushItemWidth(content_w)
+			if imgui.InputTextWithHint(u8'##post_name', u8('Название поста'), MODULE.Post.input, 256) then
+				MODULE.Post.name = u8:decode(ffi.string(MODULE.Post.input))
+			end
+			if imgui.IsItemHovered() then imgui.SetTooltip(u8'Название поста, которое будет в докладах.') end
+			imgui.PopItemWidth()
+			ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Состояние: ')
+			imgui.SameLine()
+			ol_text(accent, u8(MODULE.Binder.tag.get_post_code()))
+			render_code_picker()
+			if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##post', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
 				MODULE.Post.Window[0] = false
 			end
-			local dpi = settings.ui.dpi
-			local st = imgui.GetStyle()
-			local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
-			local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
-			local content_w = 220 * dpi
-			local function render_code_picker()
-				imgui.SameLine()
-				if imgui.SmallButton(fa.GEAR .. '##post_code_btn') then
-					imgui.OpenPopup('##post_select_code')
-				end
-				if imgui.BeginPopup('##post_select_code') then
-					imgui.PushItemWidth(150 * dpi)
-					if imgui.Combo('##post_code', MODULE.Post.ComboCode, MODULE.Post.ImItemsCode, #MODULE.Post.codes) then
-						MODULE.Post.code = MODULE.Post.codes[MODULE.Post.ComboCode[0] + 1]
-						imgui.CloseCurrentPopup()
-					end
-					imgui.PopItemWidth()
-					imgui.EndPopup()
-				end
-			end
-			ol_text(accent, fa.BUILDING_SHIELD .. u8' ПОСТ')
 			imgui.SameLine()
-			if MODULE.Post.active then
-				ol_text(green, fa.CIRCLE_CHECK .. u8' НА ПОСТУ')
-			else
-				ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), fa.CIRCLE .. u8' НЕ НА ПОСТУ')
+			if imgui.Button(fa.WALKIE_TALKIE .. u8' Заступить##post', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
+				MODULE.Post.time = 0
+				MODULE.Post.start_time = os.time()
+				MODULE.Post.active = true
+				MODULE.Post.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
+				report_send('post', 'start')
 			end
-			imgui.Separator()
-			imgui.Dummy(imgui.ImVec2(content_w, 0))
-			imgui.SetCursorPosY(imgui.GetCursorPosY() - st.ItemSpacing.y)
-			if MODULE.Post.active then
-				ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Пост: ')
-				imgui.SameLine()
-				ol_text(nil, u8(MODULE.Binder.tag.get_post_name()))
-				ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Время: ')
-				imgui.SameLine()
-				ol_text(accent, u8(MODULE.Binder.tag.get_post_time()))
-				ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Состояние: ')
-				imgui.SameLine()
-				ol_text(green, u8(MODULE.Binder.tag.get_post_code()))
-				render_code_picker()
-				if settings.general.auto_doklad_post then
-					local period_sec = math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
-					local ad = MODULE.Post.auto_doklad
-					local time_left = (ad.next_at or (os.time() + period_sec)) - os.time()
-					if time_left < 0 then time_left = 0 end
-					local prog = 1 - math.min(1, math.max(0, time_left / math.max(1, period_sec)))
-					imgui.ProgressBar(prog, imgui.ImVec2(-1, 18 * dpi), string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60))
-					if imgui.IsItemHovered() then imgui.SetTooltip(u8('Следующий авто-доклад через ' .. string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60) .. '. Отсчёт кратен периоду от начала поста.')) end
-				else
-					if imgui.Button(fa.WALKIE_TALKIE .. u8(' Доклад##post'), imgui.ImVec2(-1, 25 * dpi)) then
-						if not MODULE.Post.process_doklad then
-							MODULE.Post.process_doklad = true
-							lua_thread.create(function()
-								MODULE.Binder.state.isActive = true
-								if not report_send('post') then report_send_post_fallback() end
-								MODULE.Binder.state.isActive = false
-								MODULE.Post.process_doklad = false
-								MODULE.Post.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
-							end)
-						end
-					end
-				end
-				if imgui.Button(fa.CIRCLE_STOP .. u8(' Конец поста##post'), imgui.ImVec2(-1, 25 * dpi)) then
-					lua_thread.create(function()
-						MODULE.Post.Window[0] = false
-						MODULE.Post.active = false
-						MODULE.Post.auto_doklad.next_at = nil
-						MODULE.Binder.state.isActive = true
-						sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL. Пост: ' .. MODULE.Binder.tag.get_post_name() .. ', состояние ' .. MODULE.Binder.tag.get_post_code() .. '.')
-						wait(1500)
-						sampSendChat('/r Освобождаю пост! Простоял' .. MODULE.Binder.tag.sex() .. ' на посту: ' .. MODULE.Binder.tag.get_post_format_time() .. '.')
-						MODULE.Binder.state.isActive = false
-						MODULE.Post.time = 0
-						MODULE.Post.start_time = 0
-						MODULE.Post.current_time = 0
-						local lssd = MODULE.Post._code_org == 'lssd'
-						MODULE.Post.code = lssd and 'RFR' or 'CODE 4'
-						MODULE.Post.ComboCode[0] = lssd and 0 or 5
-					end)
-				end
-			else
-				player.HideCursor = false
-				imgui.PushItemWidth(content_w)
-				if imgui.InputTextWithHint(u8'##post_name', u8('Название поста'), MODULE.Post.input, 256) then
-					MODULE.Post.name = u8:decode(ffi.string(MODULE.Post.input))
-				end
-				if imgui.IsItemHovered() then imgui.SetTooltip(u8'Название поста, которое будет в докладах.') end
-				imgui.PopItemWidth()
-				ol_text(imgui.ImVec4(0.5, 0.5, 0.5, 1.0), u8'Состояние: ')
-				imgui.SameLine()
-				ol_text(accent, u8(MODULE.Binder.tag.get_post_code()))
-				render_code_picker()
-				if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##post', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
-					MODULE.Post.Window[0] = false
-				end
-				imgui.SameLine()
-				if imgui.Button(fa.WALKIE_TALKIE .. u8' Заступить##post', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
-					MODULE.Post.time = 0
-					MODULE.Post.start_time = os.time()
-					MODULE.Post.active = true
-					MODULE.Post.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.general.post_doklad_period) or 5) * 60)
-					MODULE.Binder.state.isActive = true
-					sampSendChat('/r Докладывает ' .. MODULE.Binder.tag.my_doklad_nick() .. '. Заступаю на пост ' .. MODULE.Post.name .. ', состояние ' .. MODULE.Binder.tag.get_post_code() .. '.')
-					MODULE.Binder.state.isActive = false
-				end
-			end
-			local posX, posY = math.floor(imgui.GetWindowPos().x + 0.5), math.floor(imgui.GetWindowPos().y + 0.5)
-			if posX ~= settings.windows_pos.post_menu.x or posY ~= settings.windows_pos.post_menu.y then
-				settings.windows_pos.post_menu = { x = posX, y = posY }
-				save_settings()
-			end
-			imgui.PopFont()
-			imgui.End()
 		end
+		local posX, posY = math.floor(imgui.GetWindowPos().x + 0.5), math.floor(imgui.GetWindowPos().y + 0.5)
+		if posX ~= settings.windows_pos.post_menu.x or posY ~= settings.windows_pos.post_menu.y then
+			settings.windows_pos.post_menu = { x = posX, y = posY }
+			MODULE.Post._pos_dirty = true
+		end
+		if MODULE.Post._pos_dirty and imgui.IsMouseReleased(0) then
+			MODULE.Post._pos_dirty = false
+			save_settings()
+		end
+		imgui.PopFont()
+		imgui.End()
+	end
 	)
 end
 if isMode('police') or isMode('fbi') or isMode('prison') then
@@ -19425,12 +22582,16 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 			if SE.download_active[fname] and (now - started_at) > DOWNLOAD_TIMEOUT then
 				SE.download_active[fname] = nil
 				SE.download_started_at[fname] = nil
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Таймаут загрузки ' .. fname .. '. Попробуйте снова или скачайте вручную.', message_color)
+				net_toast('Таймаут загрузки ' .. fname .. '. Попробуйте снова или скачайте вручную.', { tone = 'err', title = 'Загрузка', ttl = 8, icon = 'CLOCK' })
 			end
 		end
 		local cached_updated_at = get_updated_at(data)
+		local chapters_n = 0
+		for _, ch in ipairs(data) do
+			if ch.name ~= '##updated_at' then chapters_n = chapters_n + 1 end
+		end
 		if imgui.BeginChild('##smart'..title, imgui.ImVec2(589 * dpi, 338 * dpi), true, imgui.WindowFlags.NoScrollbar) then
-			if #data ~= 0 then
+			if chapters_n > 0 then
 				imgui.CenterColorText(imgui.ImVec4(0, 1, 0, 1), u8("Активно - ") .. u8(usageText))
 			else
 				imgui.CenterColorText(imgui.ImVec4(1, 0.231, 0.231, 1), u8("Неактивно - Загрузите ") .. u8(download_item) .. u8(" из облака или заполните вручную"))
@@ -19444,7 +22605,7 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 			imgui.SetCursorPosX(220 * dpi)
 			local is_downloading = SE.download_active[download_file_name] == true
 			if not is_downloading then
-				if imgui.Button(fa.DOWNLOAD .. (#data ~= 0 and u8' Обновить из облака 'or u8' Загрузить из облака ') .. fa.DOWNLOAD .. '##smart'..title) then
+				if imgui.Button(fa.DOWNLOAD .. (chapters_n > 0 and u8' Обновить из облака 'or u8' Загрузить из облака ') .. fa.DOWNLOAD .. '##smart'..title) then
 					SE.download_active[download_file_name] = true
 					SE.download_started_at[download_file_name] = now
 					local ok, err = pcall(function()
@@ -19452,18 +22613,15 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 							SE.download_active[download_file_name] = nil
 							SE.download_started_at[download_file_name] = nil
 							if success then
-								if download_file_name == 'smart_uk' then
-									load_module('smart_uk')
-									notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Система умного розыска обновлена!', message_color)
-								elseif download_file_name == 'smart_pdd' then
-									load_module('smart_pdd')
-									notify('mj_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Система умных штрафов обновлена!', message_color)
-								elseif download_file_name == 'smart_rptp' then
-									load_module('smart_rptp')
-									notify('prison_smart_systems', '[' .. CHAT_PREFIX .. '] {ffffff}Система умного срока обновлена!', message_color)
+								load_module(download_file_name)
+								local meta = SMART_NOTIFY[download_file_name]
+								if meta then
+									notify(meta.key, '[' .. CHAT_PREFIX .. '] {ffffff}' .. meta.text, message_color)
+									notify(meta.key, '[' .. CHAT_PREFIX .. '] {ffffff}Теперь вы можете использовать команду ' .. message_color_hex .. '/' .. get_custom_cmd(meta.cmd) .. ' [ID игрока]', message_color)
+									play_sound()
 								end
 							else
-								sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка загрузки ' .. download_file_name .. '. Попробуйте снова или скачайте вручную.', message_color)
+								net_toast('Ошибка загрузки ' .. download_file_name .. '. Попробуйте снова или скачайте вручную.', { tone = 'err', title = 'Загрузка', ttl = 8, icon = 'CIRCLE_XMARK' })
 							end
 						end)
 					end)
@@ -19554,8 +22712,6 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 								imgui.SameLine()
 								if imgui.Button(fa.TRASH_CAN .. u8' Удалить##delete_item_smart' .. chapter_index, imgui.ImVec2(200 * dpi, 25 * dpi)) then
 									chapters_to_remove[#chapters_to_remove + 1] = chapter_index
-									set_updated_at(data, download_file_name, os.time())
-									saveFunction()
 									imgui.CloseCurrentPopup()
 								end
 								imgui.PopFont()
@@ -19624,9 +22780,10 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 														set_updated_at(data, download_file_name, os.time())
 														imgui.CloseCurrentPopup()
 													else
-														sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка в указанных данных, исправьте!', message_color)
+														net_toast('Проверьте поля: значение вне диапазона или пустое.', { tone = 'warn', title = 'Smart-системы', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 													end
 												end
+												imgui.PopFont()
 												imgui.EndPopup()
 											end
 											imgui.SameLine()
@@ -19643,18 +22800,21 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 												imgui.SameLine()
 												if imgui.Button(fa.TRASH_CAN .. u8' Удалить##yesdeleteitem', imgui.ImVec2(200 * dpi, 25 * dpi)) then
 													items_to_remove[#items_to_remove + 1] = index
-													saveFunction()
-													set_updated_at(data, download_file_name, os.time())
 													imgui.CloseCurrentPopup()
 												end
+												imgui.PopFont()
 												imgui.EndPopup()
 											end
 											imgui.SetColumnWidth(-1, 100 * dpi)
 											imgui.Columns(1)
 											imgui.Separator()
 										end
-										for i = #items_to_remove, 1, -1 do
-											table.remove(chapter.item, items_to_remove[i])
+										if #items_to_remove > 0 then
+											for i = #items_to_remove, 1, -1 do
+												table.remove(chapter.item, items_to_remove[i])
+											end
+											set_updated_at(data, download_file_name, os.time())
+											saveFunction()
 										end
 									end
 									imgui.EndChild()
@@ -19683,7 +22843,7 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 										imgui.InputText(u8'##input_smart_value', SE.input_value, 256)
 										imgui.CenterText(u8'Причина:')
 										imgui.PushItemWidth(478 * dpi)
-										imgui.InputText(u8'##input_smart_reason', SE.input_reason, 8192)
+										imgui.InputText(u8'##input_smart_reason', SE.input_reason, 1024)
 										imgui.EndChild()
 									end    
 									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##' .. chapter_index .. title, imgui.ImVec2(imgui.GetMiddleButtonX(2), 0)) then
@@ -19703,14 +22863,16 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 											isValid = value ~= '' and not value:find('%D') and tonumber(value) >= 1 and tonumber(value) <= 10 and text ~= '' and reason ~= ''
 										end
 										if isValid then
+											chapter.item = chapter.item or {}
 											table.insert(chapter.item, {text = text, [value_key] = value, reason = reason})
 											saveFunction()
 											set_updated_at(data, download_file_name, os.time())
 											imgui.CloseCurrentPopup()
 										else
-											sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ошибка в указанных данных, исправьте!', message_color)
+											net_toast('Проверьте поля: значение вне диапазона или пустое.', { tone = 'warn', title = 'Smart-системы', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 										end
 									end
+									imgui.PopFont()
 									imgui.EndPopup()
 								end
 								imgui.SameLine()
@@ -19723,8 +22885,12 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 							imgui.Separator()
 						end
 					end
-					for i = #chapters_to_remove, 1, -1 do
-						table.remove(data, chapters_to_remove[i])
+					if #chapters_to_remove > 0 then
+						for i = #chapters_to_remove, 1, -1 do
+							table.remove(data, chapters_to_remove[i])
+						end
+						set_updated_at(data, download_file_name, os.time())
+						saveFunction()
 					end
 					imgui.EndChild()
 				end
@@ -19750,7 +22916,7 @@ if isMode('police') or isMode('fbi') or isMode('prison') then
 							set_updated_at(data, download_file_name, os.time())
 							imgui.CloseCurrentPopup()
 						else
-							sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Название раздела не может быть пустым!', message_color)
+							net_toast('Название раздела не может быть пустым.', { tone = 'warn', title = 'Smart-системы', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 						end
 					end
 					imgui.PopFont()
@@ -19817,9 +22983,14 @@ if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 			end
 			local function type_card(label, icon, value, tip)
 				local selected = MODULE.Patrool.patrol_type == value
-				if selected then imgui.PushStyleColor(imgui.Col.Button, accent) end
+				if selected then
+					imgui.PushStyleColor(imgui.Col.Button, accent)
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, accent.x * 1.2), math.min(1, accent.y * 1.2), math.min(1, accent.z * 1.2), 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(accent.x * 0.8, accent.y * 0.8, accent.z * 0.8, 1))
+					imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+				end
 				local clicked = imgui.Button(icon .. u8(' ' .. label) .. '##ptype' .. value, imgui.ImVec2(half_w, 25 * dpi))
-				if selected then imgui.PopStyleColor() end
+				if selected then imgui.PopStyleColor(4) end
 				if imgui.IsItemHovered() then imgui.SetTooltip(u8(tip)) end
 				if clicked then set_patrol_type(value) end
 			end
@@ -19876,7 +23047,7 @@ if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 				type_card('Системный', fa.SATELLITE_DISH, 1, tip_system)
 				imgui.SameLine()
 				type_card('Самостоятельный', fa.USER_GEAR, 2, tip_free)
-				if MODULE.Patrool.patrol_type == 2 and settings.mj.auto_doklad_patrool then
+				if MODULE.Patrool.patrol_type == 2 and (((isMode('police') or isMode('fbi')) and settings.mj.auto_doklad_patrool) or ((isMode('army') or isMode('prison')) and settings.md.auto_doklad_patrool)) then
 					local period_sec = math.max(60, (tonumber(settings.mj.patrool_doklad_period) or 5) * 60)
 					local ad = MODULE.Patrool.auto_doklad
 					local time_left = (ad.next_at or (os.time() + period_sec)) - os.time()
@@ -19885,44 +23056,35 @@ if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 					imgui.ProgressBar(prog, imgui.ImVec2(-1, 18 * dpi), string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60))
 					if imgui.IsItemHovered() then imgui.SetTooltip(u8('Следующий авто-доклад через ' .. string.format('%02d:%02d', math.floor(time_left / 60), time_left % 60) .. '. Отсчёт кратен периоду от начала патруля.')) end
 				end
-				if imgui.Button(fa.WALKIE_TALKIE .. u8' Доклад##patrool_manual', imgui.ImVec2(half_w, 25 * dpi)) then
-					if not MODULE.Patrool.process_doklad then
-						MODULE.Patrool.process_doklad = true
-						lua_thread.create(function()
-							MODULE.Binder.state.isActive = true
-							sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL.')
-							wait(1500)
-							sampSendChat('/r Продолжаю патруль, нахожусь в районе ' .. MODULE.Binder.tag.get_area() .. " (" .. MODULE.Binder.tag.get_square() .. ').')
-							wait(1500)
-							if not report_send('patrool') then report_send_patrool_fallback() end
-							MODULE.Binder.state.isActive = false
-							MODULE.Patrool.process_doklad = false
-							MODULE.Patrool.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.mj.patrool_doklad_period) or 5) * 60)
-						end)
-					end
+				local p_busy = MODULE.Binder.state.isActive == true
+				if p_busy then
+					imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.5, 0.5, 0.5, 0.6))
 				end
+				if imgui.Button(fa.WALKIE_TALKIE .. u8' Доклад##patrool_manual', imgui.ImVec2(half_w, 25 * dpi)) and not p_busy then
+					report_send('patrool', 'report')
+					MODULE.Patrool.auto_doklad.next_at = os.time() + math.max(60, (tonumber(settings.mj.patrool_doklad_period) or 5) * 60)
+				end
+				if p_busy then imgui.PopStyleColor(2) end
 				if imgui.IsItemHovered() then imgui.SetTooltip(u8'Отправить доклад в рацию вручную.') end
 				imgui.SameLine()
 				if imgui.Button(fa.CIRCLE_STOP .. u8' Завершить##patrool_stop', imgui.ImVec2(half_w, 25 * dpi)) then
+					MODULE.Patrool.Window[0] = false
+					MODULE.Patrool.active = false
+					MODULE.Patrool._lastSiren = nil
+					MODULE.Patrool.auto_doklad.next_at = nil
+					MODULE.Patrool.time = 0
+					MODULE.Patrool.start_time = 0
+					MODULE.Patrool.current_time = 0
+					MODULE.Patrool.code = 'CODE 4'
+					MODULE.Patrool.ComboCode[0] = 5
+					MODULE.Patrool._gen = (MODULE.Patrool._gen or 0) + 1
+					local gen = MODULE.Patrool._gen
+					report_send('patrool', 'end')
 					lua_thread.create(function()
-						MODULE.Patrool.Window[0] = false
-						MODULE.Patrool.active = false
-						MODULE.Patrool._lastSiren = nil
-						MODULE.Patrool.auto_doklad.next_at = nil
-						MODULE.Binder.state.isActive = true
-						sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL.')
 						wait(1500)
-						sampSendChat('/r Завершаю патруль, освобождаю маркировку ' .. MODULE.Binder.tag.get_patrool_mark() .. ', состояние ' .. MODULE.Patrool.code)
-						wait(1500)
-						sampSendChat('/r Патрулировал' .. MODULE.Binder.tag.sex() .. ' ' .. MODULE.Binder.tag.get_patrool_format_time())
-						MODULE.Patrool.time = 0
-						MODULE.Patrool.start_time = 0
-						MODULE.Patrool.current_time = 0
-						MODULE.Patrool.code = 'CODE 4'
-						MODULE.Patrool.ComboCode[0] = 5
-						wait(1500)
+						if MODULE.Patrool._gen ~= gen or MODULE.Patrool.active then return end
 						sampSendChat('/vdesc')
-						MODULE.Binder.state.isActive = false
 					end)
 				end
 				if imgui.IsItemHovered() then imgui.SetTooltip(u8'Завершить патруль и освободить маркировку.') end
@@ -19983,20 +23145,14 @@ if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 					MODULE.Patrool.start_time = os.time()
 					MODULE.Patrool.active = true
 					MODULE.Patrool.auto_doklad.next_at = nil
+					MODULE.Patrool._gen = (MODULE.Patrool._gen or 0) + 1
+					local gen = MODULE.Patrool._gen
+					local mark = tostring(MODULE.Patrool.mark or '')
+					report_send('patrool', 'start')
 					lua_thread.create(function()
-						MODULE.Binder.state.isActive = true
-						sampSendChat('/r ' .. MODULE.Binder.tag.my_doklad_nick() .. ' на CONTROL.')
 						wait(1500)
-						sampSendChat('/r Начинаю патруль, нахожусь в районе ' .. MODULE.Binder.tag.get_area() .. " (" .. MODULE.Binder.tag.get_square() .. ').')
-						wait(1500)
-						if MODULE.Binder.tag.get_car_units() ~= 'Нету' then
-							sampSendChat('/r Занимаю маркировку ' .. MODULE.Patrool.mark .. ', нахожусь в составе юнита ' .. MODULE.Binder.tag.get_car_units() .. ', состояние ' .. MODULE.Patrool.code .. '.')
-						else
-							sampSendChat('/r Занимаю маркировку ' .. MODULE.Patrool.mark .. ', состояние ' .. MODULE.Patrool.code .. '.')
-						end
-						wait(1500)
-						sampSendChat('/vdesc ' .. MODULE.Patrool.mark)
-						MODULE.Binder.state.isActive = false
+						if MODULE.Patrool._gen ~= gen or not MODULE.Patrool.active then return end
+						sampSendChat('/vdesc ' .. mark)
 					end)
 				end
 				if imgui.IsItemHovered() then imgui.SetTooltip(u8'Начать патруль: занять маркировку и состояние.') end
@@ -20004,6 +23160,10 @@ if isMode('police') or isMode('fbi') or isMode('army') or isMode('prison') then
 			local posX, posY = math.floor(imgui.GetWindowPos().x + 0.5), math.floor(imgui.GetWindowPos().y + 0.5)
 			if posX ~= settings.windows_pos.patrool_menu.x or posY ~= settings.windows_pos.patrool_menu.y then
 				settings.windows_pos.patrool_menu = { x = posX, y = posY }
+				MODULE.Patrool._pos_dirty = true
+			end
+			if MODULE.Patrool._pos_dirty and imgui.IsMouseReleased(0) then
+				MODULE.Patrool._pos_dirty = false
 				save_settings()
 			end
 			imgui.PopFont()
@@ -20026,7 +23186,7 @@ if isMode('police') or isMode('fbi') then
 			else
 				if imgui.Button(u8'Обновить список преступников', imgui.ImVec2(340 * settings.ui.dpi, 25 * settings.ui.dpi)) then
 					MODULE.Wanted.Window[0] = false
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы можете включить авто-обновление списка /wanteds в /helper - Функции ' .. modules.player.data.fraction_tag .. '!', message_color)
+					net_toast('Авто-обновление /' .. get_custom_cmd('wanteds') .. ' включается в /helper - Функции ' .. modules.player.data.fraction_tag, { tone = 'info', title = 'Розыск', icon = 'ARROWS_ROTATE' })
 					sampProcessChatInput('/wanteds')
 				end
 				imgui.Separator()
@@ -20155,7 +23315,7 @@ if isMode('police') or isMode('fbi') then
 				end
 				imgui.EndChild()
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Произошла ошибка умного розыска (нету данных либо игрок офнулся)!', message_color)
+				net_toast('Произошла ошибка: нет данных или игрок вышел из сети.', { tone = 'err', title = 'Умный розыск', icon = 'ROBOT', sound = true })
 				MODULE.SumMenu.Window[0] = false
 			end
 			imgui.PopFont()
@@ -20234,7 +23394,7 @@ if isMode('police') or isMode('fbi') then
 				end
 				imgui.EndChild()
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Произошла ошибка умных штрафов (нету данных либо игрок офнулся)!', message_color)
+				net_toast('Произошла ошибка: нет данных или игрок вышел из сети.', { tone = 'err', title = 'Умные штрафы', icon = 'ROBOT', sound = true })
 				MODULE.TsmMenu.Window[0] = false
 			end
 			imgui.PopFont()
@@ -20316,7 +23476,7 @@ if isMode('prison') then
 				end
 				imgui.EndChild()
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Произошла ошибка умного срока (нету данных либо игрок офнулся)!', message_color)
+				net_toast('Произошла ошибка: нет данных или игрок вышел из сети.', { tone = 'err', title = 'Умный срок', icon = 'ROBOT', sound = true })
 				MODULE.PumMenu.Window[0] = false
 			end
 			imgui.PopFont()
@@ -20444,6 +23604,15 @@ if isMode('smi') then
 			imgui.SetNextWindowSize(imgui.ImVec2(600 * settings.ui.dpi, size_window_y * settings.ui.dpi), imgui.Cond.FirstUseEver)
 			imgui.Begin(getHelperIcon() .. u8" Arizona Helper Unlimited " .. getHelperIcon() .. '##MODULE.SmiEdit.Window', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar )
 			change_dpi()
+            if MODULE.SmiEdit.ai_result then
+                local res = MODULE.SmiEdit.ai_result
+                MODULE.SmiEdit.ai_result = nil
+                MODULE.SmiEdit.ai_busy = false
+                if not res.dialog or res.dialog == MODULE.SmiEdit.ad_dialog_id then
+                    if res.text then imgui.StrCopy(MODULE.SmiEdit.input_edit_text, res.text) end
+                    if res.err then notify('auto_features', '[' .. CHAT_PREFIX .. '] {ffffff}AI-генерация недоступна: ' .. tostring(res.err), message_color) end
+                end
+                end
 			imgui.Text(fa.CIRCLE_INFO .. u8" Объявление подал игрок: " .. u8(MODULE.SmiEdit.ad_from) .. '[' .. sampGetPlayerIdByNickname(MODULE.SmiEdit.ad_from) .. ']')
 			imgui.Text(fa.CIRCLE_INFO .. u8" Текст: " .. (u8(MODULE.SmiEdit.ad_message)))
 			imgui.SameLine()
@@ -20529,7 +23698,20 @@ if isMode('smi') then
 					imgui.EndPopup()
 				end
 			end
-			imgui.Separator()
+            if settings.smi.ai_generate and settings.smi.ai_generate.enable then
+                imgui.SameLine()
+                if imgui.Button(fa.ROBOT, imgui.ImVec2(25 * settings.ui.dpi, 25 * settings.ui.dpi)) then
+                    local src = u8:decode(ffi.string(MODULE.SmiEdit.input_edit_text))
+                    if src == '' then src = MODULE.SmiEdit.ad_message end
+                    if not MODULE.SmiEdit.ai_busy then
+                        MODULE.SmiEdit.ai_busy = true
+                        local dlg = MODULE.SmiEdit.ad_dialog_id
+                        smi_ai_generate(src, function(text, err) MODULE.SmiEdit.ai_result = {text = text, err = err, dialog = dlg} end)
+                    end
+                end
+                if imgui.IsItemHovered() then imgui.SetTooltip(u8'Сгенерировать текст объявления через AI') end
+            end
+            imgui.Separator()
 			if settings.smi.ads_buttons then
 				local smi_groups = {
 					{
@@ -20773,27 +23955,23 @@ if isMode('smi') then
 				if ad_text == '' then return end
 				if modules.ads_history.data then
 					if settings.smi.ads_history then
-						local exists = false
+						local hist = nil
 						for _, ad in ipairs(modules.ads_history.data) do
-							if ad and ad.text and ad.text == MODULE.SmiEdit.ad_message then
-								exists = true
-								break
-							end
+						    if ad and ad.text == MODULE.SmiEdit.ad_message then hist = ad; break end
 						end
-						if not exists then
-							table.insert(modules.ads_history.data, 1, {text = MODULE.SmiEdit.ad_message, my_text = ad_text})
-							save_module('ads_history')
+						if hist then
+						    hist.my_text = ad_text; hist.from = MODULE.SmiEdit.ad_from; hist.stolen = nil
+						else
+						    table.insert(modules.ads_history.data, 1, {text = MODULE.SmiEdit.ad_message, my_text = ad_text, from = MODULE.SmiEdit.ad_from})
 						end
+						save_module('ads_history')
 					end
 				else	
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сломался файл ' .. modules.ads_history.path, message_color)
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Удалите его, либо если шарите, то найдите ошибку и исправьте (файл в кодировке 1251)', message_color)
-					play_sound()
+					net_toast('Повреждён файл истории объявлений. Удалите его или исправьте ошибку (CP1251): ' .. tostring(modules.ads_history.path), { tone = 'err', title = 'История объявлений', icon = 'TRIANGLE_EXCLAMATION', ttl = 12, sound = true })
 				end
 				if MODULE.SmiEdit.vip_pause then
 					lua_thread.create(function()
-						sampAddChatMessage('[' .. CHAT_PREFIX .. ' | Ассистент] {ffffff}Серверное КД 10 сек после VIP обьявы, ждите...', message_color)
-						play_sound()
+						net_toast('Серверное КД 10 сек после VIP-объявления - ждём.', { tone = 'warn', title = 'Объявление', icon = 'CLOCK', sound = true })
 						MODULE.SmiEdit.Window[0] = false
 						while MODULE.SmiEdit.vip_pause do wait(0) end
 						try_send_ad(ad_text)
@@ -20848,6 +24026,11 @@ if isMode('police') or isMode('fbi') or isMode('smi') or isMode('hospital') then
 		end
 		return false
 	end
+	local function grp_scan_enabled()
+		if isMode('hospital') then return settings.mh.show_grp_info == true or settings.mh.auto_rp_situation == true end
+		if isMode('smi') then return settings.smi.show_grp_info == true end
+		return settings.mj.show_grp_info == true
+	end
 	local function grp_info_enabled()
 		if isMode('hospital') then return settings.mh.show_grp_info == true end
 		if isMode('smi') then return settings.smi.show_grp_info == true end
@@ -20856,7 +24039,7 @@ if isMode('police') or isMode('fbi') or isMode('smi') or isMode('hospital') then
 	lua_thread.create(function()
 		while true do
 			wait(1000)
-			if not grp_info_enabled() then
+			if not grp_scan_enabled() then
 				MODULE.GrpInfo.checker = false
 			else
 				pcall(function()
@@ -20886,6 +24069,25 @@ if isMode('police') or isMode('fbi') or isMode('smi') or isMode('hospital') then
 					MODULE.GrpInfo.cars = cars
 					MODULE.GrpInfo.checker = (heal + tocar + zavals + cars) > 0
 					MODULE.GrpInfo.last_update = now
+					if isMode('hospital') and settings.mh.auto_rp_situation and (heal + tocar + zavals + cars) > 0 and os.time() - (MODULE.GrpInfo.last_auto_rp or 0) >= 15 then
+						MODULE.GrpInfo.last_auto_rp = os.time()
+						local line, delay = nil, 300
+						settings.mh.rp_delay = settings.mh.rp_delay or { heal = 300, tocar = 300, zavals = 300, cars = 300 }
+						if heal > 0 then 
+							line = '/me оказывает первую помощь пострадавшему'
+							delay = settings.mh.rp_delay.heal or 300
+						elseif tocar > 0 then 
+							line = '/me укладывает пострадавшего на носилки'
+							delay = settings.mh.rp_delay.tocar or 300
+						elseif zavals > 0 then 
+							line = '/me разбирает завал'
+							delay = settings.mh.rp_delay.zavals or 300
+						elseif cars > 0 then 
+							line = '/me готовит транспорт для эвакуации'
+							delay = settings.mh.rp_delay.cars or 300
+						end
+						if line then lua_thread.create(function() if delay > 0 then wait(delay) end; sampSendChat(line) end) end
+					end
 				end)
 			end
 		end
@@ -20934,7 +24136,7 @@ if isMode('gov') then
 			imgui.Begin(fa.HANDCUFFS .. u8" Список заключенных игроков (всего " .. #MODULE.Zeks.all .. u8') ' .. fa.HANDCUFFS, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
 			change_dpi()
 			if tonumber(#MODULE.Zeks.all) == 0 then 
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Сейчас на сервере нету заключенных игроков!', message_color)
+				net_toast('Сейчас на сервере нет заключенных игроков.', { tone = 'info', title = 'Заключенные', icon = 'HANDCUFFS' })
 				MODULE.Zeks.Window[0] = false
 			end
 			safery_disable_cursor(player)
@@ -20946,7 +24148,7 @@ if isMode('gov') then
 			else
 				if imgui.Button(u8'Обновить список заключенных', imgui.ImVec2(450 * settings.ui.dpi, 25 * settings.ui.dpi)) then
 					MODULE.Zeks.Window[0] = false
-					sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Вы можете включить авто-обновление списка /' .. get_custom_cmd('zeks') .. ' в /helper - Функции ' .. modules.player.data.fraction_tag .. '!', message_color)
+					net_toast('Авто-обновление списка включается в /helper - Функции ' .. modules.player.data.fraction_tag, { tone = 'info', title = 'Заключенные', icon = 'ARROWS_ROTATE' })
 					sampProcessChatInput('/zeks')
 				end
 				imgui.Separator()
@@ -20997,31 +24199,7 @@ end
 imgui.OnFrame(
 	function() return MODULE.FastMenu.Window[0] end,
 	function(player)
-		if type(background_dim_color) == 'function' then
-			local dsx, dsy = sizeX, sizeY
-			pcall(function()
-				local d = imgui.GetIO().DisplaySize
-				if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-			end)
-			local PAD = 200
-			local st = imgui.GetStyle()
-			local old_round, old_border = nil, nil
-			pcall(function() old_round  = st.WindowRounding  end)
-			pcall(function() old_border = st.WindowBorderSize end)
-			pcall(function() st.WindowRounding  = 0 end)
-			pcall(function() st.WindowBorderSize = 0 end)
-			imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-			imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-			imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-			imgui.Begin('##dim_fastmenu', nil,
-				imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-				imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-			imgui.End()
-			imgui.PopStyleColor()
-			pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-			pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-		end
+		draw_dim_background('##dim_fastmenu')
 		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 		imgui.Begin(fa.USER .. ' '.. u8(sampGetPlayerNickname(MODULE.FastMenu.player_id)) ..' [' .. MODULE.FastMenu.player_id .. ']##FastMenu', MODULE.FastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
 		change_dpi()
@@ -21039,7 +24217,7 @@ imgui.OnFrame(
 			end
 		end
 		if not check then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Настройте FastMenu в /helper - Команды - Фаст Меню - FastMenu', message_color)
+			net_toast('FastMenu пуст: настройте его в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Быстрое меню', icon = 'USER' })
 			MODULE.FastMenu.Window[0] = false
 		end
 		imgui.PopFont()
@@ -21061,7 +24239,7 @@ imgui.OnFrame(
 				MODULE.FastMenuPlayers.Window[0] = true
 				MODULE.FastMenuButton.Window[0] = false
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Рядом нет игроков для взаимодействия.', message_color)
+				net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
 			end
 		end
 		local posX, posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y
@@ -21076,31 +24254,7 @@ imgui.OnFrame(
 imgui.OnFrame(
 	function() return MODULE.FastMenuPlayers.Window[0] end,
 	function(player)
-		if type(background_dim_color) == 'function' then
-			local dsx, dsy = sizeX, sizeY
-			pcall(function()
-				local d = imgui.GetIO().DisplaySize
-				if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-			end)
-			local PAD = 200
-			local st = imgui.GetStyle()
-			local old_round, old_border = nil, nil
-			pcall(function() old_round  = st.WindowRounding  end)
-			pcall(function() old_border = st.WindowBorderSize end)
-			pcall(function() st.WindowRounding  = 0 end)
-			pcall(function() st.WindowBorderSize = 0 end)
-			imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-			imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-			imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-			imgui.Begin('##dim_fastplayers', nil,
-				imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-				imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-			imgui.End()
-			imgui.PopStyleColor()
-			pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-			pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-		end
+		draw_dim_background('##dim_fastplayers')
 		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 		imgui.Begin(getHelperIcon() .. u8" Выберите игрока " .. getHelperIcon() .. "##fast_menu_players", MODULE.FastMenuPlayers.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize)
 		change_dpi()
@@ -21109,7 +24263,7 @@ imgui.OnFrame(
 		end
 		local players = get_players()
 		if #players == 0 then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Рядом нет игроков для взаимодействия.', message_color)
+			net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
 			MODULE.FastMenuPlayers.Window[0] = false
 		elseif #players >= 1 then
 			for _, player in ipairs(players) do
@@ -21127,31 +24281,7 @@ imgui.OnFrame(
 imgui.OnFrame(
 	function() return MODULE.LeaderFastMenu.Window[0] end,
 	function(player)
-		if type(background_dim_color) == 'function' then
-			local dsx, dsy = sizeX, sizeY
-			pcall(function()
-				local d = imgui.GetIO().DisplaySize
-				if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-			end)
-			local PAD = 200
-			local st = imgui.GetStyle()
-			local old_round, old_border = nil, nil
-			pcall(function() old_round  = st.WindowRounding  end)
-			pcall(function() old_border = st.WindowBorderSize end)
-			pcall(function() st.WindowRounding  = 0 end)
-			pcall(function() st.WindowBorderSize = 0 end)
-			imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-			imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-			imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-			imgui.Begin('##dim_leaderfast', nil,
-				imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-				imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar +
-				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-			imgui.End()
-			imgui.PopStyleColor()
-			pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-			pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-		end
+		draw_dim_background('##dim_leaderfast')
 		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 		imgui.Begin(getUserIcon() .. ' ' .. u8(sampGetPlayerNickname(MODULE.LeaderFastMenu.player_id)) .. ' [' .. MODULE.LeaderFastMenu.player_id .. ']##LeaderFastMenu', MODULE.LeaderFastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
 		change_dpi()
@@ -21169,7 +24299,7 @@ imgui.OnFrame(
 			end
 		end
 		if IS_MOBILE and not check then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Настройте Leader FastMenu в /helper - Команды - Фаст Меню - Leader FastMenu', message_color)
+			net_toast('Лидерское меню пусто: настройте его в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Лидерское меню', icon = 'CROWN' })
 			MODULE.LeaderFastMenu.Window[0] = false
 		elseif not IS_MOBILE then
 			if imgui.Button(u8"Выдать выговор",imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
@@ -21188,12 +24318,37 @@ imgui.OnFrame(
 	end
 )
 -----------------------------------------[ PIEMENU GUI ]-------------------------------------------
+MODULE.PieMenu = MODULE.PieMenu or {}
+function MODULE.PieMenu.run_action(action)
+	local text = tostring(action or ''):gsub('\r\n', '\n'):gsub('\r', '\n')
+	local lines = {}
+	for one in text:gmatch('[^\n]+') do
+		one = one:gsub('^%s+', ''):gsub('%s+$', '')
+		if one ~= '' then lines[#lines + 1] = one end
+	end
+	if #lines == 0 then return false end
+	if MODULE.PieMenu._action_busy then return false end
+	if #lines == 1 then
+		sampProcessChatInput(lines[1])
+		return true
+	end
+	MODULE.PieMenu._action_busy = true
+	local delay = tonumber(MODULE.PieMenu.action_delay) or 1200
+	lua_thread.create(function()
+		for i = 1, #lines do
+			sampProcessChatInput(lines[i])
+			if i < #lines then wait(delay) end
+		end
+		MODULE.PieMenu._action_busy = false
+	end)
+	return true
+end
 function drawPieSub(v)
     if pie.BeginPieMenu(iconTextFormat(v)) then
         for _, item in ipairs(v.next) do
             if item.next == nil then
                 if pie.PieMenuItem(iconTextFormat(item)) then
-                    sampProcessChatInput(item.action)
+                    MODULE.PieMenu.run_action(item.action)
                 end
             elseif type(item.next) == 'table' then
                 drawPieSub(item)
@@ -21220,16 +24375,26 @@ imgui.OnFrame(
 		else
 			pie_open_flag = m3_pressed
 		end
+		if pie_open_flag then
+			print(string.format('[PIE] dpi=%.3f font=%.1f items=%d win=%.0fx%.0f',
+			settings.ui.dpi, imgui.GetFontSize(), #modules.piemenu.data,
+			imgui.GetWindowWidth(), imgui.GetWindowHeight()))
+		end
 		if pie.BeginPiePopup('PieMenu', 2, pie_open_flag) then
 			pie_popup_active = true
 			if not IS_MOBILE then player.HideCursor = false end
 			if #modules.piemenu.data == 0 then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Настройте или отключите PieMenu в /helper - Команды - Фаст Меню - PieMenu', message_color)
+				if not MODULE.PieMenu._empty_warned then
+					MODULE.PieMenu._empty_warned = true
+					net_toast('PieMenu пуст. Настройте или отключите его: /helper - Команды - Фаст Меню', { tone = 'warn', title = 'PieMenu', icon = 'COMPASS', ttl = 8 })
+				end
+			else
+				MODULE.PieMenu._empty_warned = false
 			end
 			for _, item in ipairs(modules.piemenu.data) do
 				if item.next == nil then
 					if pie.PieMenuItem(iconTextFormat(item)) then
-						sampProcessChatInput(item.action)
+						MODULE.PieMenu.run_action(item.action)
 					end
 				else
 					drawPieSub(item)
@@ -21268,12 +24433,11 @@ local function sb_sort_ids(ids, mode, dir)
     local key = (SB_SORTS[mode + 1] or SB_SORTS[1]).key
     local cache = {}
     for _, idd in ipairs(ids) do
-        local ok, v = pcall(key, idd)
-        if not ok or v == nil then v = 0 end
-        cache[idd] = v
+        local v = key(idd)
+        cache[idd] = (v == nil) and 0 or v
     end
     local asc = (dir == 1)
-    pcall(table.sort, ids, function(a, b)
+    table.sort(ids, function(a, b)
         local ka, kb = cache[a], cache[b]
         if type(ka) ~= type(kb) then ka, kb = tostring(ka), tostring(kb) end
         if ka == kb then return false end
@@ -21330,8 +24494,7 @@ function drawScoreboardPlayer(id, my_id)
     local net_ok = (settings.general.disable_device_data ~= true) and type(MODULE.Network) == 'table'
     local banned = false
     if net_ok and type(MODULE.Network.is_banned_user) == 'function' then
-        local ok_ban, res_ban = pcall(MODULE.Network.is_banned_user, clean_nick)
-        if ok_ban then banned = res_ban == true end
+        banned = MODULE.Network.is_banned_user(clean_nick) == true
     end
     if banned then rgba = imgui.ImVec4(1.0, 0.25, 0.25, 1.0) end
     local on = score ~= 0
@@ -21342,8 +24505,7 @@ function drawScoreboardPlayer(id, my_id)
     imgui.NextColumn()
     local is_crown_user = false
     if net_ok and type(MODULE.Network.is_user) == 'function' then
-        local ok_user, res_user = pcall(MODULE.Network.is_user, clean_nick)
-        if ok_user then is_crown_user = res_user == true end
+        is_crown_user = MODULE.Network.is_user(clean_nick) == true
     end
     if is_crown_user then
         imgui.TextColored(banned and imgui.ImVec4(1.0, 0.25, 0.25, 1.0) or imgui.ImVec4(1.0, 0.78, 0.2, 1.0), fa.CROWN)
@@ -21359,7 +24521,7 @@ function drawScoreboardPlayer(id, my_id)
     if nick_hover then imgui.SetTooltip("%s", su8'Клик - скопировать ник') end
     if nick_click then
         setClipboardText(raw_nick)
-        sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Ник ' .. raw_nick .. ' скопирован.', message_color)
+        net_toast('Ник ' .. raw_nick .. ' скопирован.', { tone = 'ok', title = 'Список игроков', icon = 'COPY', ttl = 3 })
     end
     imgui.NextColumn()
     ol_center(score_col, tostring(score), score_col ~= nil)
@@ -21412,32 +24574,10 @@ imgui.OnFrame(
             if MODULE.Scoreboard._row_h_dpi ~= dpi then
                 MODULE.Scoreboard._row_h, MODULE.Scoreboard._row_h_dpi = nil, dpi
             end
-
-            if type(background_dim_color) == 'function' then
-                local dsx, dsy = sizeX, sizeY
-                pcall(function()
-                    local d = imgui.GetIO().DisplaySize
-                    if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-                end)
-                local PAD = 200
-                local st = imgui.GetStyle()
-                local old_round, old_border = st.WindowRounding, st.WindowBorderSize
-                st.WindowRounding, st.WindowBorderSize = 0, 0
-                imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-                imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-                imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-                imgui.Begin('##dim_scoreboard', nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize +
-                    imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-                imgui.End()
-                imgui.PopStyleColor()
-                st.WindowRounding, st.WindowBorderSize = old_round, old_border
-            end
-
+            draw_dim_background('##dim_scoreboard')
             imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2 - 300 * dpi, sizeY / 2 - 215 * dpi), imgui.Cond.FirstUseEver)
             imgui.SetNextWindowSize(imgui.ImVec2(600 * dpi, 430 * dpi), imgui.Cond.Always)
-            imgui.Begin("##ScoreboardBegin", MODULE.Scoreboard.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize +
-                imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar)
-
+            imgui.Begin("##ScoreboardBegin", MODULE.Scoreboard.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar)
             local body_ok, body_err = pcall(function()
                 change_dpi()
                 if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
@@ -21457,9 +24597,9 @@ imgui.OnFrame(
 
                 local raw = ffi.string(MODULE.Scoreboard.inputField, 256):match("^[^%z]*") or ""
                 local q = raw
-                if u8 and type(u8.decode) == 'function' then
-                    local dok, dres = pcall(u8.decode, raw)
-                    if dok then q = dres end
+                if u8 and type(u8.decode) == 'function' and raw ~= '' then
+                    local dres = u8:decode(raw)
+                    if type(dres) == 'string' then q = dres end
                 end
                 q = q:gsub("[%(%)%.%%%+%-%*%?%[%]%^%$]", "%%%1"):lower()
                 local searching = q ~= ''
@@ -21649,7 +24789,7 @@ imgui.OnFrame(
                     imgui.NextColumn()
                     imgui.Columns(1)
                     for _, r in ipairs(bg_queue) do
-                        pcall(function() dl_child:AddRectFilled(imgui.ImVec2(lx0, r[1]), imgui.ImVec2(lx1, r[2]), r[3]) end)
+                        dl_child:AddRectFilled(imgui.ImVec2(lx0, r[1]), imgui.ImVec2(lx1, r[2]), r[3])
                     end
                     imgui.Separator()
                 end)
@@ -21880,7 +25020,7 @@ imgui.OnFrame(
             if not has_enabled then
                 if not MODULE.Forensic._no_enabled_warned then
                     MODULE.Forensic._no_enabled_warned = true
-                    sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Нет включённых экспертиз. Включите их в настройках команды /forensic.', message_color)
+                    notify('forensic', '[' .. CHAT_PREFIX .. '] {ffffff}Нет включённых экспертиз. Включите их в настройках /' .. get_custom_cmd('forensic') .. '.', message_color)
                 end
                 MODULE.Forensic.Window[0] = false
                 return
@@ -21888,28 +25028,7 @@ imgui.OnFrame(
                 MODULE.Forensic._no_enabled_warned = false
             end
         end
-        if type(background_dim_color) == 'function' then
-            local dsx, dsy = sizeX, sizeY
-            pcall(function()
-                local d = imgui.GetIO().DisplaySize
-                if d and d.x and d.y and d.x > 0 and d.y > 0 then dsx, dsy = d.x, d.y end
-            end)
-            local PAD = 200
-            local st = imgui.GetStyle()
-            local old_round, old_border = nil, nil
-            pcall(function() old_round  = st.WindowRounding  end)
-            pcall(function() old_border = st.WindowBorderSize end)
-            pcall(function() st.WindowRounding  = 0 end)
-            pcall(function() st.WindowBorderSize = 0 end)
-            imgui.SetNextWindowPos(imgui.ImVec2(-PAD, -PAD), imgui.Cond.Always)
-            imgui.SetNextWindowSize(imgui.ImVec2(dsx + PAD * 2, dsy + PAD * 2), imgui.Cond.Always)
-            imgui.PushStyleColor(imgui.Col.WindowBg, background_dim_color())
-            imgui.Begin('##dim_forensic', nil, imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoInputs)
-            imgui.End()
-            imgui.PopStyleColor()
-            pcall(function() if old_round  then st.WindowRounding  = old_round  end end)
-            pcall(function() if old_border then st.WindowBorderSize = old_border end end)
-        end
+        draw_dim_background('##dim_forensic')
         settings.windows_pos.forensic_menu = settings.windows_pos.forensic_menu or { x = sizeX / 2 - 240, y = sizeY / 2 - 150 }
         local just_opened = not MODULE.Forensic.was_open
         MODULE.Forensic.was_open = true
@@ -21996,16 +25115,12 @@ imgui.OnFrame(
 )
 -----------------------------------[ UPDATE GUI ]-----------------------------
 imgui.OnFrame(
-    function() return MODULE.Update.Window[0] or MODULE.Update.popup_opened end,
+    function() return MODULE.Update.Window[0] end,
     function(player)
-        local font_pushed = false
-        if not IS_MOBILE then
-            change_dpi()
-            font_pushed = true
-        end
-        if MODULE.Main and MODULE.Main.Window[0] then MODULE.Main.Window[0] = false end
         local dpi   = settings.ui.dpi
         local WIN_W = 480 * dpi
+        if MODULE.Main and MODULE.Main.Window[0] then MODULE.Main.Window[0] = false end
+		draw_dim_background('##dim_update')
         imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
         local auto_ok = pcall(function()
             imgui.SetNextWindowSizeConstraints(
@@ -22013,66 +25128,74 @@ imgui.OnFrame(
                 imgui.ImVec2(WIN_W, sizeY - 20 * dpi)
             )
         end)
-        local flags = imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar
+        local flags = imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize
+            + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoTitleBar
+            + imgui.WindowFlags.NoSavedSettings
         if auto_ok then
             flags = flags + imgui.WindowFlags.AlwaysAutoResize
         else
-            imgui.SetNextWindowSize(imgui.ImVec2(WIN_W, MODULE.Update.downloading and 150 * dpi or 300 * dpi), imgui.Cond.Always)
+            imgui.SetNextWindowSize(imgui.ImVec2(WIN_W, (MODULE.Update.downloading or MODULE.Update.reload_at) and 170 * dpi or 300 * dpi), imgui.Cond.Always)
         end
         pcall(function() imgui.SetNextWindowBgAlpha(1.0) end)
+
         local title_icon = MODULE.Update.is_emergency and fa.TRIANGLE_EXCLAMATION or fa.CIRCLE_INFO
-        local popup_id = title_icon .. u8" Доступно обновление Arizona Helper Unlimited " .. title_icon .. "##update_window"
-        if MODULE.Update.Window[0] and not MODULE.Update.popup_opened then
-            imgui.OpenPopup(popup_id)
-            MODULE.Update.popup_opened = true
+        imgui.Begin(title_icon .. u8' Доступно обновление Arizona Helper Unlimited ' .. title_icon .. '##update_window',
+            MODULE.Update.Window, flags)
+
+        local font_pushed = false
+        if not IS_MOBILE then
+            change_dpi()
+            font_pushed = true
         end
-        local opened = imgui.BeginPopupModal(popup_id, nil, flags)
-        if opened then
-            if MODULE.Update.auto_start_download and MODULE.Update.is_need_update and not MODULE.Update.downloading then
-                MODULE.Update.auto_start_download = false
-                MODULE.Update.start_download()
+        player.HideCursor = false
+
+        if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+            MODULE.Update.Window[0] = false
+            MODULE.Update.pending_show = false
+        end
+
+        if MODULE.Update.auto_start_download and MODULE.Update.is_need_update and not MODULE.Update.downloading and not MODULE.Update.reload_at then
+            MODULE.Update.auto_start_download = false
+            MODULE.Update.start_download()
+        end
+
+        local installing = (MODULE.Update.reload_at ~= nil)
+        if MODULE.Update.downloading or installing then
+            local t = os.clock()
+            imgui.Spacing(); imgui.Spacing()
+            local pulse = 0.6 + 0.4 * ((math.sin(t * 3.0) + 1.0) * 0.5)
+            imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(pulse, pulse, pulse, 1.0))
+            imgui.CenterText(fa.DOWNLOAD .. (installing and u8'  Установка обновления' or u8'  Скачивание обновления'))
+            imgui.PopStyleColor()
+            if not installing then
+                local el = os.time() - (MODULE.Update.download_start or os.time())
+                local att = tonumber(MODULE.Update.dl_attempt) or 1
+                imgui.CenterTextDisabled(u8('Прошло ' .. el .. ' с - попытка ' .. att .. ' из 4'))
             end
-            if MODULE.Update.downloading then
-                local t = os.clock()
-                imgui.Spacing(); imgui.Spacing()
-                local pulse = 0.6 + 0.4 * ((math.sin(t * 3.0) + 1.0) * 0.5)
-                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(pulse, pulse, pulse, 1.0))
-                imgui.CenterText(fa.DOWNLOAD .. u8("  Скачивание обновления"))
-                imgui.PopStyleColor()
-                imgui.Spacing()
-                local N    = 18
-                local head = math.floor(t * 8) % N
-                local seg_w = imgui.CalcTextSize('#').x
-                local gap = 4 * dpi
-                pcall(function() gap = imgui.GetStyle().ItemSpacing.x end)
-                local total_w = N * seg_w + (N - 1) * gap
-                local start_x = (imgui.GetWindowWidth() - total_w) * 0.5
-                if start_x < 0 then start_x = 0 end
-                imgui.SetCursorPosX(start_x)
-                for i = 0, N - 1 do
-                    if i > 0 then imgui.SameLine() end
-                    local d = (i - head) % N
-                    local b
-                    if     d == 0 then b = 1.0
-                    elseif d == 1 then b = 0.72
-                    elseif d == 2 then b = 0.48
-                    elseif d == 3 then b = 0.28
-                    else               b = 0.11 end
-                    imgui.TextColored(imgui.ImVec4(b, b, b, 1.0), '#')
-                end
-                imgui.Spacing()
-                imgui.CenterTextDisabled(u8("Не закрывайте игру до завершения загрузки."))
-                if font_pushed then imgui.PopFont() end
-                imgui.EndPopup()
-                return
+            imgui.Spacing()
+            local N = 18
+            local head = math.floor(t * 8) % N
+            local seg_w = imgui.CalcTextSize('#').x
+            local gap = 4 * dpi
+            pcall(function() gap = imgui.GetStyle().ItemSpacing.x end)
+            local total_w = N * seg_w + (N - 1) * gap
+            imgui.SetCursorPosX(math.max(0, (imgui.GetWindowWidth() - total_w) * 0.5))
+            for i = 0, N - 1 do
+                if i > 0 then imgui.SameLine() end
+                local d = (i - head) % N
+                local b = (d == 0 and 1.0) or (d == 1 and 0.72) or (d == 2 and 0.48) or (d == 3 and 0.28) or 0.11
+                imgui.TextColored(imgui.ImVec4(b, b, b, 1.0), '#')
             end
-            local line_h = imgui.CalcTextSize("Ay").y
+            imgui.Spacing()
+            imgui.CenterTextDisabled(u8'Не закрывайте игру до завершения загрузки.')
+        else
+            local line_h = imgui.CalcTextSize('Ay').y
             local function calc_wrap_h(text, w)
                 local y = 0
                 local ok1, r1 = pcall(imgui.CalcTextSize, text, false, w)
                 if ok1 and r1 and r1.y and r1.y > 0 then y = r1.y end
                 local ok2, r2 = pcall(imgui.CalcTextSize, text, w)
-                if ok2 and r2 and r2.y and r2.y > y then y = r2.y end
+                if ok2 and r2 and r2.y > y then y = r2.y end
                 if y <= 0 then y = imgui.CalcTextSize(text).y end
                 return y
             end
@@ -22080,38 +25203,37 @@ imgui.OnFrame(
             local wrap_w   = WIN_W - 48 * dpi
             local wrap_sub = wrap_w - 14 * dpi
             local content_h = 8 * dpi
-            for line in (MODULE.Update.info or ""):gmatch("[^\r\n]+") do
-                local is_sub = line:find("^%- ")
+            for line in (MODULE.Update.info or ''):gmatch('[^\r\n]+') do
+                local is_sub = line:find('^%- ')
                 local txt = is_sub and line:sub(3) or line
                 content_h = content_h + calc_wrap_h(txt, is_sub and wrap_sub or wrap_w) + sp
             end
-            local chrome_h = 170 * dpi
-            local MAX_LIST = math.max(60 * dpi, math.min(240 * dpi, sizeY - 24 * dpi - chrome_h))
-            local child_h = content_h
-            if child_h > MAX_LIST then child_h = MAX_LIST end
-            if child_h < line_h + 8 * dpi then child_h = line_h + 8 * dpi end
-            imgui.CenterText(u8("Версия в облаке: " .. tostring(MODULE.Update.version or "") .. "  (У вас: " .. tostring(thisScript().version) .. ")"))
-            local status_text = u8("Статус: " .. tostring(MODULE.Update.status or ""))
-            local hex = MODULE.Update.status_color or "{FFFFFF}"
+            local MAX_LIST = math.max(60 * dpi, math.min(240 * dpi, sizeY - 24 * dpi - 170 * dpi))
+            local child_h = math.max(line_h + 8 * dpi, math.min(content_h, MAX_LIST))
+
+            imgui.CenterText(u8('Версия в облаке: ' .. tostring(MODULE.Update.version or '') .. '  (У вас: ' .. tostring(thisScript().version) .. ')'))
+            local status_text = u8('Статус: ' .. tostring(MODULE.Update.status or ''))
+            local hex = MODULE.Update.status_color or '{FFFFFF}'
             local r, g, b = hex:match('{?(%x%x)(%x%x)(%x%x)}?')
             local col = imgui.ImVec4(tonumber(r, 16) / 255, tonumber(g, 16) / 255, tonumber(b, 16) / 255, 1.0)
             local colored_ok = pcall(function()
-                local tw = imgui.CalcTextSize(status_text).x
-                imgui.SetCursorPosX((imgui.GetWindowWidth() - tw) / 2)
+                imgui.SetCursorPosX((imgui.GetWindowWidth() - imgui.CalcTextSize(status_text).x) / 2)
                 imgui.TextColored(col, status_text)
             end)
             if not colored_ok then imgui.CenterText(status_text) end
+
             if MODULE.Update.is_emergency then
                 imgui.Separator()
                 imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1.0, 0.2, 0.2, 1.0))
-                imgui.TextWrapped(fa.TRIANGLE_EXCLAMATION .. u8(" ВНИМАНИЕ: это аварийное обновление, исправляющее критические ошибки. Его установка настоятельно рекомендуется!"))
+                imgui.TextWrapped(fa.TRIANGLE_EXCLAMATION .. u8' ВНИМАНИЕ: это аварийное обновление, исправляющее критические ошибки. Его установка настоятельно рекомендуется!')
                 imgui.PopStyleColor()
             end
-            imgui.CenterText(u8("Список изменений в новой версии:"))
+
+            imgui.CenterText(u8'Список изменений в новой версии:')
             imgui.Separator()
             if imgui.BeginChild('##update_info', imgui.ImVec2(0, child_h), true) then
-                for line in (MODULE.Update.info or ""):gmatch("[^\r\n]+") do
-                    if line:find("^%- ") then
+                for line in (MODULE.Update.info or ''):gmatch('[^\r\n]+') do
+                    if line:find('^%- ') then
                         imgui.Indent(14 * dpi)
                         imgui.Bullet()
                         imgui.TextWrapped(line:sub(3))
@@ -22124,27 +25246,152 @@ imgui.OnFrame(
             end
             imgui.EndChild()
             imgui.Separator()
+
             if imgui.Button(fa.CIRCLE_ARROW_RIGHT .. u8' Установить обновление', imgui.ImVec2(imgui.GetMiddleButtonX(2), 30 * dpi)) then
                 MODULE.Update.start_download()
             end
             imgui.SameLine()
             if imgui.Button(u8' Позже', imgui.ImVec2(imgui.GetMiddleButtonX(2), 30 * dpi)) then
-                imgui.CloseCurrentPopup()
+                MODULE.Update.Window[0] = false
+                MODULE.Update.pending_show = false
             end
-            if MODULE.Update.last_error and not MODULE.Update.downloading then
+
+            if MODULE.Update.last_error then
                 imgui.Separator()
                 imgui.TextWrapped(u8('Последняя ошибка: ' .. tostring(MODULE.Update.last_error)))
                 if imgui.Button(fa.DOWNLOAD .. u8' Скачать вручную##upd_manual', imgui.ImVec2(-1, 24 * dpi)) then
                     pcall(openLink, MODULE.Update.manual_url)
                 end
             end
-            if font_pushed then imgui.PopFont() end
-            imgui.EndPopup()
-        else
-            MODULE.Update.popup_opened = false
-            MODULE.Update.Window[0] = false
-            if font_pushed then imgui.PopFont() end
         end
+
+        if font_pushed then imgui.PopFont() end
+        imgui.End()
+    end
+)
+------------------------------------------[ CAMHACK GUI ]--------------------------------------------
+imgui.OnFrame(
+    function() return settings.general.camhack and MODULE.CamHack.active and MODULE.CamHack.ControlWindow[0] end,
+    function(player)
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+		imgui.Begin(fa.CAMERA..u8" Свободная камера##camhack", MODULE.CamHack.ControlWindow, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoScrollbar)
+		change_dpi()
+		if imgui.BeginChild('##1', imgui.ImVec2(150 * settings.ui.dpi, 120 * settings.ui.dpi), true) then
+			imgui.CenterText('Main Camera')
+			imgui.Separator()
+			if imgui.Button(fa.CIRCLE_LEFT .. fa.CIRCLE_UP .. '##1',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_left_foward() end
+			if imgui.IsItemActive() then camhack_left_foward() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_UP,imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_foward() end
+			if imgui.IsItemActive() then camhack_foward() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT .. fa.CIRCLE_UP .. '##2',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_right_foward() end
+			if imgui.IsItemActive() then camhack_right_foward() end
+			if imgui.Button(fa.CIRCLE_LEFT,imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_left() end
+			if imgui.IsItemActive() then camhack_left() end
+			imgui.SameLine()
+			if imgui.Button(fa.USER .. '##drone_return',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_on() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT,imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_right() end
+			if imgui.IsItemActive() then camhack_right() end
+			if imgui.Button(fa.CIRCLE_LEFT .. fa.CIRCLE_DOWN .. '##4',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_left_back() end
+			if imgui.IsItemActive() then camhack_left_back() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_DOWN,imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_back() end
+			if imgui.IsItemActive() then camhack_back() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT .. fa.CIRCLE_DOWN .. '##5',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_right_back() end
+			if imgui.IsItemActive() then camhack_right_back() end
+		end
+		imgui.EndChild()
+		imgui.SameLine()
+		if imgui.BeginChild('##2', imgui.ImVec2(150 * settings.ui.dpi, 120 * settings.ui.dpi), true) then
+			imgui.CenterText('Height & Angle')
+			imgui.Separator()
+			if imgui.Button(fa.CIRCLE_LEFT .. fa.CIRCLE_UP .. '##11',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then
+				camhack_angle_left()
+				camhack_up()
+			end
+			if imgui.IsItemActive() then
+				camhack_angle_left()
+				camhack_up()
+			end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_UP .. '##22',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_up() end
+			if imgui.IsItemActive() then camhack_up() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT .. fa.CIRCLE_UP .. '##22',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then
+				camhack_angle_right()
+				camhack_up()
+			end
+			if imgui.IsItemActive() then
+				camhack_angle_right()
+				camhack_up()
+			end
+			if imgui.Button(fa.CIRCLE_LEFT .. '##22',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_angle_left() end
+			if imgui.IsItemActive() then camhack_angle_left() end
+			imgui.SameLine()
+			if imgui.Button('##33',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then
+
+			end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT .. '##22',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_angle_right() end
+			if imgui.IsItemActive() then camhack_angle_right() end
+			if imgui.Button(fa.CIRCLE_LEFT .. fa.CIRCLE_DOWN .. '##44',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then
+				camhack_angle_left()
+				camhack_down()
+			end
+			if imgui.IsItemActive() then
+				camhack_angle_left()
+				camhack_down()
+			end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_DOWN .. '##22',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then camhack_down() end
+			if imgui.IsItemActive() then camhack_down() end
+			imgui.SameLine()
+			if imgui.Button(fa.CIRCLE_RIGHT .. fa.CIRCLE_DOWN .. '##55',imgui.ImVec2(imgui.GetMiddleButtonX(3), 0)) then
+				camhack_angle_right()
+				camhack_down()
+			end
+			if imgui.IsItemActive() then
+				camhack_angle_right()
+				camhack_down()
+			end
+		end
+		imgui.EndChild()
+		imgui.SameLine()
+		if imgui.BeginChild('##3', imgui.ImVec2(55 * settings.ui.dpi, 120 * settings.ui.dpi), true) then
+			imgui.CenterText('Speed')
+			imgui.Separator()
+			if imgui.Button(fa.CIRCLE_PLUS, imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then camhack_speed_plus() end
+			if imgui.IsItemActive() then camhack_speed_plus() end
+			if imgui.Button(MODULE.CamHack.speed .. '##88', imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then
+
+			end
+			if imgui.Button(fa.CIRCLE_MINUS, imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then camhack_speed_minus() end
+			if imgui.IsItemActive() then camhack_speed_minus() end
+		end
+		imgui.EndChild()
+		imgui.SameLine()
+		if imgui.BeginChild('##4', imgui.ImVec2(55 * settings.ui.dpi, 120 * settings.ui.dpi), true) then
+			imgui.CenterText('Other')
+			imgui.Separator()
+			if imgui.Button(fa.LAYER_GROUP, imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then
+				modules.camhack.data.general.hud = not modules.camhack.data.general.hud
+				save_module('camhack')
+			end
+			if imgui.Button('##88', imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then
+
+			end
+			if imgui.Button(fa.POWER_OFF,imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then
+				camhack_off()
+				MODULE.CamHack.ControlWindow[0] = false
+			end
+		end
+		imgui.EndChild()
+		imgui.PopFont()
+		imgui.End()
+		if not MODULE.CamHack.ControlWindow[0] and MODULE.CamHack.active then camhack_off() end
     end
 )
 -----------------------------------[ OTHER GUI ]-----------------------------
@@ -22152,196 +25399,756 @@ imgui.OnFrame(
 	function() return MODULE.ReportEditor and (MODULE.ReportEditor.want_open or MODULE.ReportEditor.opened) end,
 	function()
 		local ed = MODULE.ReportEditor
+		if not ed then return end
+
+		local function buf_raw(b, n)
+			if not b then return '' end
+			return (ffi.string(b, n):match('^[^%z]*') or '')
+		end
+		local function ed_dirty()
+			if not ed.snap then return false end
+			if buf_raw(ed.text_buf, 2048) ~= (ed.snap.text or '') then return true end
+			if buf_raw(ed.name_buf, 64) ~= (ed.snap.name or '') then return true end
+			return false
+		end
+
 		if ed.want_open then
 			ed.want_open = false
 			ed.opened = true
-			imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактор докладов')
+			imgui.OpenPopup(fa.PEN_TO_SQUARE .. su8' Редактор докладов')
 		end
+
 		local dpi = settings.ui.dpi
-		local rep_w = math.min(600 * dpi, sizeX - 40 * dpi)
-		local rep_h = math.min(450 * dpi, sizeY - 70 * dpi)
+		local rep_w, rep_h = 600 * dpi, 430 * dpi
 		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 		imgui.SetNextWindowSize(imgui.ImVec2(rep_w, rep_h), imgui.Cond.Always)
-		
-		if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактор докладов', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
+
+		if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. su8' Редактор докладов', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
 			change_dpi()
 			local st = imgui.GetStyle()
-			local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
-			local green = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
-			if not ed.name_buf then
-				ed.name_buf = imgui.new.char[64]('')
-				ed.text_buf = imgui.new.char[1024]('')
+			local gray   = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+			local green  = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+			local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+			local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
+			local danger = imgui.ImVec4(0.90, 0.35, 0.35, 1.0)
+
+			local function gray_push()
+				imgui.PushStyleColor(imgui.Col.Text, gray)
+				imgui.PushStyleColor(imgui.Col.Button, gray)
+				imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+				imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
 			end
-			if not ed.kind then ed.kind = 'post' end
-			settings.general.report_cd_sec = settings.general.report_cd_sec or 3
-			if not ed.cd_slider then ed.cd_slider = imgui.new.float(settings.general.report_cd_sec) end
+
+			if not ed.name_buf then ed.name_buf = imgui.new.char[64]('') end
+			if not ed.text_buf then ed.text_buf = imgui.new.char[2048]('') end
+			local buf_text = buf_raw
+			local function buf_cp(b, n)
+				local s = buf_text(b, n)
+				if s == '' then return '' end
+				local d = u8:decode(s)
+				return type(d) == 'string' and d or s
+			end
+			if not ed.cd_slider then ed.cd_slider = imgui.new.float(tonumber(settings.general.report_cd_sec) or 3) end
+			if not ed.stage_buf then ed.stage_buf = imgui.new.int(1) end
+			if not ed.event_buf then ed.event_buf = imgui.new.int(0) end
+
+			local is_fd = isMode('fd')
+			local misc_on = report_misc_available()
+			if is_fd then
+				ed.kind = 'fires'
+			elseif ed.kind == 'fires' or (ed.kind == 'misc' and not misc_on) or not ed.kind then
+				ed.kind = 'post'
+			end
+			if not ed.bstage then ed.bstage = 'report' end
+			if not ed.bevent then ed.bevent = FIRE_REPORT_EVENTS[1].key end
+			if not ed.sel_type then ed.sel_type = 'builtin' end
+
+			local function fix_bevent()
+				if ed.kind == 'fires' then
+					local ok = false
+					for _, ev in ipairs(FIRE_REPORT_EVENTS) do if ev.key == ed.bevent then ok = true end end
+					if not ok then ed.bevent = FIRE_REPORT_EVENTS[1].key end
+				elseif ed.kind == 'misc' then
+					local ok = false
+					for _, ev in ipairs(MISC_REPORT_EVENTS) do if ev.key == ed.bevent then ok = true end end
+					if not ok then ed.bevent = MISC_REPORT_EVENTS[1].key end
+				end
+			end
+			fix_bevent()
+
 			local r = report_cfg(ed.kind)
 			r.items = r.items or {}
-			local function load_sel()
-				local item = (ed.sel or 0) > 0 and r.items[ed.sel] or nil
-				if item then
-					imgui.StrCopy(ed.name_buf, u8(tostring(item.name or '')))
-					imgui.StrCopy(ed.text_buf, u8(tostring(item.text or ''):gsub('&', '\n')))
+
+			local function stage_list()
+				if ed.kind == 'fires' then
+					local t = {}
+					for _, ev in ipairs(FIRE_REPORT_EVENTS) do t[#t + 1] = ev.key end
+					return t
+				end
+				if ed.kind == 'misc' then
+					local t = {}
+					for _, ev in ipairs(MISC_REPORT_EVENTS) do t[#t + 1] = ev.key end
+					return t
+				end
+				return { 'start', 'report', 'end' }
+			end
+			local function stage_label(s)
+				if ed.kind == 'fires' then
+					for _, ev in ipairs(FIRE_REPORT_EVENTS) do
+						if ev.key == s then return ev.label end
+					end
+					return s
+				end
+				if ed.kind == 'misc' then
+					for _, ev in ipairs(MISC_REPORT_EVENTS) do
+						if ev.key == s then return ev.label end
+					end
+					return s
+				end
+				if s == 'start' then return 'Заступление' end
+				if s == 'end' then return 'Завершение' end
+				return 'Основной доклад'
+			end
+			local function stage_icon(s)
+				if ed.kind == 'misc' then
+					if s == 'arrest' then return fa.HANDCUFFS end
+					if s == 'su_request' then return fa.STAR end
+					if s == 'code0' then return fa.TRIANGLE_EXCLAMATION end
+					return fa.WALKIE_TALKIE
+				end
+				if ed.kind == 'fires' then return fa.FIRE end
+				if s == 'start' then return fa.PLAY end
+				if s == 'end' then return fa.STOP end
+				return fa.WALKIE_TALKIE
+			end
+			local function active_key(s)
+				if (ed.kind == 'fires' or ed.kind == 'misc') then return nil end
+				return report_stage_active_key(s)
+			end
+			local function active_index(s)
+				if (ed.kind == 'fires' or ed.kind == 'misc') then return tonumber((r.active or {})[s]) or 0 end
+				return tonumber(r[active_key(s)]) or 0
+			end
+			local function set_active(s, idx)
+				if (ed.kind == 'fires' or ed.kind == 'misc') then
+					r.active = r.active or {}
+					r.active[s] = idx
 				else
-					imgui.StrCopy(ed.name_buf, '')
-					imgui.StrCopy(ed.text_buf, '')
+					r[active_key(s)] = idx
 				end
 			end
+			local function target_name(s)
+				local idx = active_index(s)
+				if idx > 0 and r.items[idx] then return tostring(r.items[idx].name or ('Вариант ' .. idx)) end
+				return ''
+			end
+			local function builtin_text(s)
+				if (ed.kind == 'fires' or ed.kind == 'misc') then
+					local ov = (r.builtin or {})[s]
+					if type(ov) == 'string' and ov ~= '' then return ov, true end
+					return report_default_text(ed.kind, s), false
+				end
+				local key = (s == 'start') and 'builtin_start' or (s == 'end') and 'builtin_end' or 'builtin_text'
+				local ov = r[key]
+				if type(ov) == 'string' and ov ~= '' then return ov, true end
+				return report_default_text(ed.kind, s), false
+			end
+			local function set_builtin_text(s, txt)
+				if (ed.kind == 'fires' or ed.kind == 'misc') then
+					r.builtin = r.builtin or {}
+					if txt == report_default_text(ed.kind, s) then r.builtin[s] = nil else r.builtin[s] = txt end
+				else
+					local key = (s == 'start') and 'builtin_start' or (s == 'end') and 'builtin_end' or 'builtin_text'
+					if txt == report_default_text(ed.kind, s) then r[key] = nil else r[key] = txt end
+				end
+			end
+			local function current_stage()
+				if ed.sel_type == 'item' then
+					local it = r.items[ed.sel or 0]
+					return it and (it.stage or (ed.kind == 'fires' and ed.bevent) or (ed.kind == 'misc' and ed.bevent) or 'report') or ((ed.kind == 'fires' or ed.kind == 'misc') and ed.bevent or ed.bstage)
+				end
+				return ((ed.kind == 'fires' or ed.kind == 'misc')) and ed.bevent or ed.bstage
+			end
+			local function next_report_name()
+				local max_n = 0
+				for _, it in ipairs(r.items) do
+					local n = tonumber(tostring(it.name or ''):match('^Новый доклад (%d+)$'))
+					if n and n > max_n then max_n = n end
+				end
+				return 'Новый доклад ' .. (max_n + 1)
+			end
+
+			local function load_sel()
+				if ed.sel_type == 'item' then
+					local it = r.items[ed.sel or 0]
+					if it then
+						imgui.StrCopy(ed.name_buf, su8(tostring(it.name or '')))
+						imgui.StrCopy(ed.text_buf, su8(tostring(it.text or ''):gsub('&', '\n')))
+						if ed.kind == 'fires' or ed.kind == 'misc' then
+							local list = (ed.kind == 'fires') and FIRE_REPORT_EVENTS or MISC_REPORT_EVENTS
+							local found = 0
+							for i, ev in ipairs(list) do
+								if ev.key == it.stage then found = i - 1 break end
+							end
+							ed.event_buf[0] = found
+						else
+							local s = it.stage or 'report'
+							ed.stage_buf[0] = (s == 'start') and 0 or (s == 'end') and 2 or 1
+						end
+					else
+						ed.sel_type = 'builtin'
+						load_sel()
+					end
+				else
+					local txt = builtin_text(current_stage())
+					imgui.StrCopy(ed.name_buf, su8(stage_label(current_stage())))
+					imgui.StrCopy(ed.text_buf, su8(tostring(txt):gsub('&', '\n')))
+				end
+				ed.snap = { name = buf_text(ed.name_buf, 64), text = buf_text(ed.text_buf, 2048), stage = current_stage() }
+				ed._prev_key = nil
+			end
+			local function revert_draft() load_sel() end
+			local function commit_draft()
+				local txt = buf_cp(ed.text_buf, 2048):gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n', '&')
+				if ed.sel_type == 'item' then
+					local it = r.items[ed.sel]
+					if it then
+						it.name = buf_cp(ed.name_buf, 64)
+						it.text = txt
+						it.stage = current_stage()
+					end
+				else
+					set_builtin_text(current_stage(), txt)
+				end
+				save_settings()
+				load_sel()
+				notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Доклады сохранены.', message_color)
+			end
+
 			if ed.want_load then ed.want_load = false; load_sel() end
-			local line_h = imgui.GetTextLineHeight()
+			if not ed.snap then load_sel() end
+
+			local function sel_state()
+				local stg = current_stage()
+				local builtin = (ed.sel_type ~= 'item')
+				local on = misc_event_enabled(ed.kind, stg)
+				local act = active_index(stg)
+				local main
+				if builtin then
+					main = (act == 0)
+				else
+					main = (ed.sel ~= nil and act == ed.sel)
+				end
+				local _, mod = builtin_text(stg)
+				return stg, builtin, on, main, mod
+			end
+
+			local function request_assign()
+				local stg, builtin, on, main = sel_state()
+				if not on then
+					net_toast('Сначала включите эту функцию в ассистенте.', { tone = 'warn', title = 'Доклады', icon = 'TOGGLE_OFF', sound = true })
+					return
+				end
+				if main then return end
+				ed.confirm = { stage = stg, type = builtin and 'builtin' or 'item', index = builtin and 0 or ed.sel }
+			end
+
+			local close_editor_now = false
+			local function request_close()
+				if ed_dirty() then
+					ed.close_request = true
+				else
+					revert_draft()
+					close_editor_now = true
+				end
+			end
+
+			local function preview_lines(raw)
+				local out = {}
+				local preview_extra = nil
+				if ed.kind == 'misc' then
+					preview_extra = {
+						arrest_nick = 'Ivan_Ivanov', arrest_time = '30', stars = '3', id = '100', reason = 'Причина',
+						attack_verb = 'На меня напали', attacker = 'Ivan_Ivanov', attacker_id = '100', weapon = 'оружие',
+					}
+				end
+				local preview_ctx = report_build_context(ed.kind, preview_extra)
+				for line in tostring(raw or ''):gmatch('[^&\r\n]+') do
+					line = line:gsub('^%s+', ''):gsub('%s+$', '')
+					if line ~= '' then
+						if line == '{screenshot}' then
+							out[#out + 1] = { s = '[скриншот]', service = true }
+						elseif line:match('^{wait%((%d+)%)%}$') then
+							out[#out + 1] = { s = '[пауза ' .. (line:match('%d+') or '0') .. ' мс]', service = true }
+						elseif line == '{pause}' then
+							out[#out + 1] = { s = '[пауза]', service = true }
+						else
+							local rendered = report_resolve_line(line, preview_ctx)
+							out[#out + 1] = { s = rendered, service = false, cmd = (rendered:sub(1, 1) == '/') }
+						end
+					end
+				end
+				return out
+			end
+
+			local line_h  = imgui.GetTextLineHeight()
 			local frame_h = imgui.GetFrameHeight()
-			local sp = st.ItemSpacing.y
-			local sep_h = 1 + sp
-			local btn_h = 25 * dpi
-			local chip_h = 20 * dpi
-			
-			local footer_h = sep_h + btn_h + sp
-			
-			if imgui.BeginTabBar('##rep_kind_tabs') then
-				if imgui.BeginTabItem(u8'Пост##rep_kind_post') then
-					if ed.kind ~= 'post' then
-						ed.kind = 'post'
-						r = report_cfg('post')
-						r.items = r.items or {}
-						ed.sel = tonumber(r.active) or 0
-						load_sel()
-					end
-					imgui.EndTabItem()
+			local sp      = st.ItemSpacing.y
+			local btn_h   = 25 * dpi
+			local footer_h = btn_h + sp * 2
+
+			local function kind_tab(kind, icon, label)
+				local active = (ed.kind == kind)
+				local tabs_n = is_fd and 1 or (misc_on and 3 or 2)
+				local w = (rep_w - 2 * st.WindowPadding.x - (tabs_n - 1) * st.ItemSpacing.x) / tabs_n
+				if active then
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+					imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+				else
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.15, 0.18, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.22, 0.27, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.24, 0.27, 0.33, 1))
 				end
-				if imgui.BeginTabItem(u8'Патруль##rep_kind_patrol') then
-					if ed.kind ~= 'patrool' then
-						ed.kind = 'patrool'
-						r = report_cfg('patrool')
-						r.items = r.items or {}
-						ed.sel = tonumber(r.active) or 0
-						load_sel()
-					end
-					imgui.EndTabItem()
+				local clicked = imgui.Button(icon .. ' ' .. su8(label) .. '##rep_kind_' .. kind, imgui.ImVec2(w, 26 * dpi))
+				imgui.PopStyleColor(active and 4 or 3)
+				if clicked and not active then
+					ed.kind = kind
+					ed.sel_type = 'builtin'
+					ed.bstage = 'report'
+					ed.sel = 0
+					r = report_cfg(kind)
+					r.items = r.items or {}
+					fix_bevent()
+					load_sel()
 				end
-				imgui.EndTabBar()
+			end
+			if is_fd then
+				kind_tab('fires', fa.FIRE, 'Пожарные')
+			else
+				kind_tab('post', fa.BUILDING_SHIELD, 'Посты')
+				imgui.SameLine()
+				kind_tab('patrool', fa.SHIELD_HALVED, 'Патруль')
+				if misc_on then
+					imgui.SameLine()
+					kind_tab('misc', fa.ELLIPSIS, 'Остальное')
+				end
 			end
 			imgui.Separator()
-			
-			local body_h = math.max(90 * dpi, imgui.GetContentRegionAvail().y - footer_h)
+
+			local body_h = math.max(100 * dpi, imgui.GetContentRegionAvail().y - footer_h)
 			local tool_h = 22 * dpi + sp
-			local list_h = math.max(60 * dpi, body_h - tool_h)
-			local list_w = 220 * dpi
-			
-			local fixed_h = 
-				4 * line_h +
-				2 * frame_h +
-				2 * chip_h +
-				8 * sp
-				
-			local text_h = math.max(60 * dpi, body_h - fixed_h - (5 * dpi))
-			
+			local list_h = math.max(70 * dpi, body_h - tool_h * 2)
+			local list_w = 190 * dpi
+
 			imgui.BeginGroup()
 			local half_w = (list_w - st.ItemSpacing.x) / 2
-			if imgui.Button(fa.CIRCLE_PLUS .. u8' Добавить##rep_add', imgui.ImVec2(half_w, 22 * dpi)) then
-				local def = ed.kind == 'post' and '/r Докладывает {nick}. Пост: {post}, состояние {code}.' or '/r Патрулирую уже {time}, состояние {code}.'
-				table.insert(r.items, { name = 'Новый доклад', text = def })
+			if imgui.Button(fa.CIRCLE_PLUS .. su8' Добавить##rep_add', imgui.ImVec2(half_w, 22 * dpi)) then
+				local s = current_stage()
+				table.insert(r.items, { name = next_report_name(), stage = s, text = '' })
+				ed.sel_type = 'item'
 				ed.sel = #r.items
-				r.active = ed.sel
+				save_settings()
 				load_sel()
 			end
 			imgui.SameLine()
-			local can_del = (ed.sel or 0) > 0 and r.items[ed.sel] ~= nil
-			if not can_del then
-				imgui.PushStyleColor(imgui.Col.Text, gray)
-				imgui.PushStyleColor(imgui.Col.Button, gray)
-			end
-			if imgui.Button(fa.TRASH_CAN .. u8' Удалить##rep_del', imgui.ImVec2(half_w, 22 * dpi)) then
+			local can_del = (ed.sel_type == 'item') and r.items[ed.sel or 0] ~= nil
+			if not can_del then gray_push() end
+			if imgui.Button(fa.TRASH_CAN .. su8' Удалить##rep_del', imgui.ImVec2(half_w, 22 * dpi)) then
 				if can_del then
-					table.remove(r.items, ed.sel)
-					ed.sel = 0
-					r.active = 0
+					local removed = ed.sel
+					for _, s in ipairs(stage_list()) do
+						local a = active_index(s)
+						if a == removed then set_active(s, 0)
+						elseif a > removed then set_active(s, a - 1) end
+					end
+					table.remove(r.items, removed)
+					ed.sel_type = 'builtin'
+					save_settings()
 					load_sel()
 				end
 			end
-			if not can_del then imgui.PopStyleColor(2) end
+			if not can_del then imgui.PopStyleColor(4) end
+
 			if imgui.BeginChild('##rep_list', imgui.ImVec2(list_w, list_h), true) then
-				local act = tonumber(r.active) or 0
-				if act == 0 then imgui.PushStyleColor(imgui.Col.Text, green) end
-				if imgui.Selectable((fa.CIRCLE_CHECK or fa.CIRCLE_INFO) .. u8' Встроенный##rep_builtin', (ed.sel or 0) == 0) then
-					ed.sel = 0
-					r.active = 0
-					load_sel()
-				end
-				if act == 0 then imgui.PopStyleColor() end
-				for i, item in ipairs(r.items) do
-					local is_act = act == i
-					if is_act then imgui.PushStyleColor(imgui.Col.Text, green) end
-					if imgui.Selectable(u8(tostring(item.name or ('Вариант ' .. i))) .. '##rep_item_' .. i, (ed.sel or 0) == i) then
-						ed.sel = i
-						r.active = i
+				imgui.TextDisabled(su8'Закреплённые (активные):')
+				for _, s in ipairs(stage_list()) do
+					local idx = active_index(s)
+					local is_sel
+					if idx > 0 then
+						is_sel = (ed.sel_type == 'item' and ed.sel == idx)
+					else
+						is_sel = (ed.sel_type == 'builtin' and current_stage() == s)
+					end
+					local ev_on = misc_event_enabled(ed.kind, s)
+					if ev_on then imgui.PushStyleColor(imgui.Col.Text, green) else imgui.PushStyleColor(imgui.Col.Text, gray) end
+					local tn = target_name(s)
+					local pin_label = (tn ~= '') and tn or stage_label(s)
+					local clicked = imgui.Selectable(stage_icon(s) .. ' ' .. su8(pin_label) .. '##rep_pin_' .. s, is_sel)
+					imgui.PopStyleColor()
+					if clicked and ev_on then
+						if idx > 0 then ed.sel_type = 'item'; ed.sel = idx
+						else
+							ed.sel_type = 'builtin'
+							if ed.kind == 'fires' or ed.kind == 'misc' then ed.bevent = s else ed.bstage = s end
+						end
 						load_sel()
 					end
-					if is_act then imgui.PopStyleColor() end
+					if not ev_on and imgui.IsItemHovered() then
+						imgui.SetTooltip(su8'Функция отключена в ассистенте - доклад неактивен.')
+					end
 				end
+				imgui.Separator()
+				imgui.TextDisabled(su8'Библиотека:')
+				for _, s in ipairs(stage_list()) do
+					local is_sel = (ed.sel_type == 'builtin' and current_stage() == s)
+					local _, modified = builtin_text(s)
+					local label = stage_label(s) .. ((modified and ed.kind ~= 'misc') and ' *' or '')
+					local ev_on = misc_event_enabled(ed.kind, s)
+					if not ev_on then imgui.PushStyleColor(imgui.Col.Text, gray) end
+					local clicked = imgui.Selectable(su8(label) .. '##rep_lib_b_' .. s, is_sel)
+					if not ev_on then imgui.PopStyleColor() end
+					if clicked and ev_on then
+						ed.sel_type = 'builtin'
+						if ed.kind == 'fires' or ed.kind == 'misc' then ed.bevent = s else ed.bstage = s end
+						load_sel()
+					end
+					if not ev_on and imgui.IsItemHovered() then
+						imgui.SetTooltip(su8'Функция отключена в ассистенте - доклад неактивен.')
+					end
+				end
+				for i, it in ipairs(r.items) do
+					local s = it.stage or ((ed.kind == 'fires' or ed.kind == 'misc') and ed.bevent or 'report')
+					local is_sel = (ed.sel_type == 'item' and ed.sel == i)
+					local is_act = (active_index(s) == i)
+					local ev_on = misc_event_enabled(ed.kind, s)
+					if is_act and ev_on then imgui.PushStyleColor(imgui.Col.Text, green)
+					elseif not ev_on then imgui.PushStyleColor(imgui.Col.Text, gray) end
+					local clicked = imgui.Selectable(su8(tostring(it.name or ('Вариант ' .. i))) .. '##rep_lib_i_' .. i, is_sel)
+					if (is_act and ev_on) or not ev_on then imgui.PopStyleColor() end
+					if clicked and ev_on then
+						ed.sel_type = 'item'; ed.sel = i
+						load_sel()
+					end
+					if not ev_on and imgui.IsItemHovered() then
+						imgui.SetTooltip(su8'Функция отключена в ассистенте - доклад неактивен.')
+					end
+				end
+			end
 			imgui.EndChild()
+
+			local ls, l_builtin, l_on, l_main, l_mod = sel_state()
+			local l_dirty = ed_dirty()
+			local can_reset = (l_builtin and l_mod) or l_dirty
+			if not can_reset then gray_push() end
+			if imgui.Button(fa.ROTATE_LEFT .. su8' Сбросить##rep_reset_side', imgui.ImVec2(half_w, 22 * dpi)) then
+				if can_reset then
+					if l_builtin and l_mod then
+						set_builtin_text(ls, report_default_text(ed.kind, ls))
+						save_settings()
+					end
+					load_sel()
+				end
+			end
+			if not can_reset then imgui.PopStyleColor(4) end
+			if imgui.IsItemHovered() then
+				if not can_reset then
+					imgui.SetTooltip(su8'Нечего сбрасывать: текст не изменён.')
+				elseif l_builtin and l_mod then
+					imgui.SetTooltip(su8'Вернуть встроенный текст по умолчанию.')
+				else
+					imgui.SetTooltip(su8'Отменить несохранённые правки.')
+				end
+			end
+			imgui.SameLine()
+			local can_assign_side = l_on and not l_main
+			if not can_assign_side then gray_push() end
+			if imgui.Button(fa.THUMBSTACK .. su8' Основным##rep_assign_side', imgui.ImVec2(half_w, 22 * dpi)) then
+				request_assign()
+			end
+			if not can_assign_side then imgui.PopStyleColor(4) end
+			if imgui.IsItemHovered() then
+				if l_main then
+					imgui.SetTooltip(su8'Этот доклад уже основной для выбранного этапа.')
+				elseif not l_on then
+					imgui.SetTooltip(su8'Функция отключена в ассистенте - доклад неактивен.')
+				end
 			end
 			imgui.EndGroup()
 			imgui.SameLine()
-			
+
 			imgui.BeginGroup()
-			local item = (ed.sel or 0) > 0 and r.items[ed.sel] or nil
-			if item then
-				imgui.Text(fa.TAG .. u8' Название:')
-				imgui.PushItemWidth(-1)
-				if imgui.InputText('##rep_name', ed.name_buf, 64) then item.name = u8:decode(ffi.string(ed.name_buf)) end
-				imgui.PopItemWidth()
-				imgui.Text(fa.FILE_LINES .. u8' Текст (ENTER - новое сообщение):')
-				
-				if imgui.InputTextMultiline('##rep_text', ed.text_buf, 1024, imgui.ImVec2(-1, text_h)) then 
-					item.text = u8:decode(ffi.string(ed.text_buf)) 
-				end
-				
-				imgui.TextDisabled(u8'Плейсхолдеры (клик вставляет в текст):')
-				local phs = { '{nick}', '{post}', '{code}', '{time}', '{units}', '{mark}', '{area}', '{square}' }
-				local chip_w = (imgui.GetContentRegionAvail().x - 3 * st.ItemSpacing.x) / 4
-				for i, ph in ipairs(phs) do
-					if i > 1 and (i - 1) % 4 ~= 0 then imgui.SameLine() end
-					if imgui.Button(u8(ph) .. '##rep_ph_' .. i, imgui.ImVec2(chip_w, chip_h)) then
-						insert_to_cursor(ph, ed.text_buf)
-						item.text = u8:decode(ffi.string(ed.text_buf))
-					end
+			local editor_w = imgui.GetContentRegionAvail().x
+			local s, is_builtin, ev_on, already_main, builtin_modified = sel_state()
+
+			local wpad = st.WindowPadding.y
+			local extra_hdr = is_builtin and 0 or (frame_h + sp)
+			local warn_h = (not ev_on) and (line_h + sp) or 0
+			local fixed_h = 4 * line_h + frame_h + 22 * dpi + 7 * sp + extra_hdr + warn_h
+			local avail_h = math.max(80 * dpi, body_h - fixed_h)
+			local preview_min = 2 * line_h + 2 * wpad
+			local preview_want = ((is_builtin and 4 or 5) * line_h) + 2 * wpad
+			local preview_h = math.max(preview_min, math.min(preview_want, avail_h - 52 * dpi))
+			local text_h = math.max(40 * dpi, avail_h - preview_h)
+
+			if not ev_on then
+				imgui.TextColored(gray, '%s', fa.CIRCLE_INFO .. su8(' Функция отключена в ассистенте - доклад неактивен.'))
+			end
+
+			if is_builtin then
+				if builtin_modified then
+					imgui.TextColored(orange, '%s', fa.PENCIL .. su8(' Встроенный изменён · ' .. stage_label(s)))
+				else
+					imgui.TextColored(gray, '%s', fa.CIRCLE_INFO .. su8(' Встроенный · ' .. stage_label(s)))
 				end
 			else
-				imgui.NewLine()
-				imgui.PushStyleColor(imgui.Col.Text, gray)
-				imgui.TextWrapped(u8'Выбран встроенный вариант: будут отправляться стандартные сообщения доклада.')
-				imgui.TextWrapped(u8'Чтобы создать свой вариант, нажмите «Добавить» слева или выберите существующий из списка.')
-				imgui.PopStyleColor()
+				local ev_list = (ed.kind == 'fires') and FIRE_REPORT_EVENTS or ((ed.kind == 'misc') and MISC_REPORT_EVENTS or nil)
+				if ev_list then
+					imgui.Text('%s', (ed.kind == 'fires' and fa.FIRE or fa.ELLIPSIS) .. su8' Событие:')
+					imgui.PushItemWidth(editor_w)
+					if not ed.event_items or ed.event_items_kind ~= ed.kind then
+						local labels = {}
+						for i, ev in ipairs(ev_list) do labels[i] = su8(ev.label) end
+						ed.event_labels = labels
+						ed.event_items = imgui.new['const char*'][#labels](labels)
+						ed.event_items_kind = ed.kind
+					end
+					if imgui.Combo('##rep_event', ed.event_buf, ed.event_items, #ev_list) then
+						local it = r.items[ed.sel]
+						if it then it.stage = ev_list[ed.event_buf[0] + 1].key end
+					end
+					imgui.PopItemWidth()
+				else
+					imgui.Text('%s', fa.LIST .. su8' Этап:')
+					if imgui.RadioButtonIntPtr(su8' Заступление##rep_st0', ed.stage_buf, 0) then
+						local it = r.items[ed.sel]; if it then it.stage = 'start' end
+					end
+					imgui.SameLine()
+					if imgui.RadioButtonIntPtr(su8' Доклад##rep_st1', ed.stage_buf, 1) then
+						local it = r.items[ed.sel]; if it then it.stage = 'report' end
+					end
+					imgui.SameLine()
+					if imgui.RadioButtonIntPtr(su8' Завершение##rep_st2', ed.stage_buf, 2) then
+						local it = r.items[ed.sel]; if it then it.stage = 'end' end
+					end
+				end
 			end
-			
-			imgui.Text(fa.CLOCK .. u8' КД между сообщениями доклада (сек):')
-			imgui.PushItemWidth(-1)
+
+			imgui.Text('%s', fa.FILE_LINES .. su8' Текст:')
+			imgui.InputTextMultiline('##rep_text', ed.text_buf, 2048, imgui.ImVec2(editor_w, text_h))
+
+			if imgui.Button(fa.TAGS .. su8' Теги доклада##rep_tags_open', imgui.ImVec2(editor_w, 22 * dpi)) then
+				imgui.OpenPopup(fa.TAGS .. su8' Теги доклада ' .. fa.TAGS .. '##rep_tags_popup')
+			end
+
+			imgui.Text('%s', fa.WALKIE_TALKIE .. su8' Пример отправки:')
+			if imgui.BeginChild('##rep_preview', imgui.ImVec2(editor_w, preview_h), true) then
+				local raw = buf_cp(ed.text_buf, 2048)
+				local pkey = ed.kind .. '|' .. raw
+				if ed._prev_key ~= pkey then
+					ed._prev_key, ed._prev_lines = pkey, preview_lines(raw)
+				end
+				local lines = ed._prev_lines or {}
+				if #lines == 0 then
+					imgui.TextDisabled(su8'Введите текст доклада выше.')
+				else
+					for _, ln in ipairs(lines) do
+						if ln.service then
+							imgui.TextDisabled('%s', su8(ln.s))
+						elseif ln.cmd then
+							imgui.TextColored(green, '%s', fa.WALKIE_TALKIE .. ' ' .. su8(ln.s))
+						else
+							imgui.TextColored(accent, '%s', fa.COMMENT .. ' ' .. su8(ln.s))
+							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Строка без "/" - уйдёт в чат обычной речью, а не в рацию.') end
+						end
+					end
+				end
+			end
+			imgui.EndChild()
+
+			imgui.Text('%s', fa.CLOCK .. su8' КД между сообщениями (сек):')
+			imgui.PushItemWidth(editor_w)
 			if imgui.SliderFloat('##rep_cd', ed.cd_slider, 0.5, 10, '%.1f') then
 				settings.general.report_cd_sec = ed.cd_slider[0]
 			end
 			imgui.PopItemWidth()
-			if imgui.IsItemHovered() then imgui.SetTooltip(u8'Пауза между отправкой отдельных сообщений доклада (разделённых переносом строки).') end
 			imgui.EndGroup()
-			
+
+			if ed.confirm and not ed.confirm_open then
+				ed.confirm_open = true
+				imgui.OpenPopup(fa.THUMBSTACK .. su8' Подтверждение ' .. fa.THUMBSTACK .. '##rep_confirm')
+			end
+			if imgui.BeginPopupModal(fa.THUMBSTACK .. su8' Подтверждение ' .. fa.THUMBSTACK .. '##rep_confirm', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+				change_dpi()
+				local c = ed.confirm
+				if c then
+					local new_name = (c.type == 'item' and r.items[c.index]) and tostring(r.items[c.index].name or ('Вариант ' .. c.index)) or 'стандартный текст'
+					imgui.Text('%s', su8('Назначить доклад «' .. new_name .. '»'))
+					imgui.Text('%s', su8('основным для этапа «' .. stage_label(c.stage) .. '»?'))
+					local cur_name = target_name(c.stage)
+					imgui.TextDisabled('%s', su8('Текущий: ' .. (cur_name ~= '' and cur_name or 'стандартный текст')))
+					imgui.Separator()
+					if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##rep_confirm_no', imgui.ImVec2(150 * dpi, 25 * dpi)) then
+						ed.confirm = nil
+						imgui.CloseCurrentPopup()
+					end
+					imgui.SameLine()
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+					if imgui.Button(fa.CHECK .. su8' Подтвердить##rep_confirm_yes', imgui.ImVec2(150 * dpi, 25 * dpi)) then
+						set_active(c.stage, c.index)
+						ed.confirm = nil
+						save_settings()
+						imgui.CloseCurrentPopup()
+					end
+					imgui.PopStyleColor(3)
+				else
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.confirm_open = false
+				ed.confirm = nil
+			end
+
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+			imgui.SetNextWindowSize(imgui.ImVec2(420 * dpi, 360 * dpi), imgui.Cond.Always)
+			if imgui.BeginPopupModal(fa.TAGS .. su8' Теги доклада ' .. fa.TAGS .. '##rep_tags_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+				change_dpi()
+				if not ed.tag_search then ed.tag_search = imgui.new.char[64]('') end
+				imgui.PushItemWidth(-1)
+				imgui.InputTextWithHint('##rep_tag_search', su8'Поиск тега...', ed.tag_search, 64)
+				imgui.PopItemWidth()
+				imgui.Separator()
+				local q = buf_cp(ed.tag_search, 64):lower()
+				if imgui.BeginChild('##rep_tag_list', imgui.ImVec2(-1, 262 * dpi), true) then
+					local function emit(key, desc)
+						if q ~= '' and not (key:lower():find(q, 1, true) or desc:lower():find(q, 1, true)) then return end
+						if imgui.Selectable(su8(key) .. '##reptag_' .. key, false, 0, imgui.ImVec2(170 * dpi, 0)) then
+							insert_to_cursor(key, ed.text_buf)
+						end
+						imgui.SameLine(0, 8 * dpi)
+						imgui.TextDisabled('%s', su8(desc))
+					end
+					imgui.TextColored(accent, '%s', su8'Доклад (алиасы)')
+					emit('{nick}', 'И.Фамилия')
+					emit('{post}', 'Название поста')
+					emit('{code}', 'Тен-код')
+					emit('{time}', 'Время словами')
+					emit('{units}', 'Напарники')
+					emit('{units_report}', 'Фраза о юните')
+					emit('{mark}', 'Маркировка')
+					emit('{area}', 'Район')
+					emit('{square}', 'Квадрат')
+					emit('{sex}', 'Окончание -а')
+					emit('{fire_location}', 'Локация пожара')
+					emit('{fire_lvl}', 'Степень пожара')
+					imgui.Separator()
+					imgui.TextColored(accent, '%s', su8'Служебные')
+					emit('{screenshot}', 'Скриншот экрана')
+					emit('{wait(1500)}', 'Пауза в мс')
+					imgui.Separator()
+					local last_cat = nil
+					for _, tag in ipairs((MODULE.Binder and MODULE.Binder.tags) or {}) do
+						if binder_tag_visible(tag) and not tag.key:find('%(') then
+							if tag.category ~= last_cat then
+								imgui.Separator()
+								imgui.TextColored(accent, '%s', su8(tag.category))
+								last_cat = tag.category
+							end
+							emit('{' .. tag.key .. '}', tag.description)
+						end
+					end
+				end
+				imgui.EndChild()
+				imgui.Separator()
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##rep_tags_close', imgui.ImVec2(-1, 25 * dpi)) then
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			end
+
+			if ed.close_request and not ed.close_warn_open then
+				ed.close_warn_open = true
+				imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. su8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##rep_close_warn')
+			end
+			if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. su8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##rep_close_warn', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+				change_dpi()
+				local ws, w_builtin = sel_state()
+				local wname = w_builtin and stage_label(ws) or tostring((r.items[ed.sel or 0] or {}).name or ('Вариант ' .. tostring(ed.sel or 0)))
+				imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Текст доклада изменён и ещё не сохранён.')
+				imgui.Text('%s', su8('Доклад: ' .. wname))
+				imgui.TextDisabled('%s', su8'Если закрыть без сохранения, правки будут потеряны.')
+				imgui.Separator()
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##rep_warn_cancel', imgui.ImVec2(160 * dpi, 25 * dpi)) then
+					ed.close_request = nil
+					imgui.CloseCurrentPopup()
+				end
+				imgui.SameLine()
+				imgui.PushStyleColor(imgui.Col.Text, danger)
+				if imgui.Button(fa.TRASH_CAN .. su8' Не сохранять##rep_warn_discard', imgui.ImVec2(160 * dpi, 25 * dpi)) then
+					imgui.PopStyleColor()
+					revert_draft()
+					ed.close_request = nil
+					imgui.CloseCurrentPopup()
+					close_editor_now = true
+				else
+					imgui.PopStyleColor()
+				end
+				imgui.SameLine()
+				imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+				imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+				imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+				if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##rep_warn_save', imgui.ImVec2(160 * dpi, 25 * dpi)) then
+					imgui.PopStyleColor(3)
+					commit_draft()
+					ed.close_request = nil
+					imgui.CloseCurrentPopup()
+					close_editor_now = true
+				else
+					imgui.PopStyleColor(3)
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.close_warn_open = false
+				ed.close_request = nil
+			end
+
 			imgui.Separator()
-			if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##rep_close', imgui.ImVec2(imgui.GetMiddleButtonX(2), btn_h)) then
-				imgui.CloseCurrentPopup()
+			local bw2 = imgui.GetMiddleButtonX(2)
+			if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##rep_close', imgui.ImVec2(bw2, btn_h)) then
+				request_close()
+			end
+			if imgui.IsItemHovered() and ed_dirty() then
+				imgui.SetTooltip(su8'Есть несохранённые изменения - будет показано предупреждение.')
 			end
 			imgui.SameLine()
-			if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##rep_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), btn_h)) then
-				if item then
-					item.name = u8:decode(ffi.string(ed.name_buf))
-					item.text = u8:decode(ffi.string(ed.text_buf))
-				end
-				settings.general.report_cd_sec = ed.cd_slider[0]
-				save_settings()
-				notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Доклады сохранены.', message_color)
+			if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##rep_save', imgui.ImVec2(bw2, btn_h)) then
+				commit_draft()
+			end
+
+			if close_editor_now then
+				ed.opened = false
+				ed.close_request = nil
+				ed.close_warn_open = false
 				imgui.CloseCurrentPopup()
 			end
 			imgui.PopFont()
 			imgui.EndPopup()
 		else
-			ed.opened = false
+			if ed.opened and ed_dirty() then
+				ed.close_request = true
+				ed.want_open = true
+			else
+				ed.opened = false
+				ed.close_request = nil
+				ed.close_warn_open = false
+			end
 		end
 	end
 )
@@ -22359,7 +26166,7 @@ imgui.OnFrame(
 		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 		imgui.Begin(fa.STAR .. u8' Нападение ' .. fa.STAR .. '##autosu_window', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoSavedSettings)
 		imgui.Text(fa.USER .. u8' Нападавший: ' .. u8(tostring(p.nick or '?')) .. '[' .. tostring(p.id) .. ']')
-		imgui.Text(fa.STAR .. u8' Розыск: ' .. tostring(MODULE.AutoSU.stars()) .. u8' зв.  Причина: ' .. u8(MODULE.AutoSU.reason()))
+		imgui.Text(fa.STAR .. u8' Розыск: ' .. tostring(MODULE.AutoSU.stars()) .. u8' ёзв.  Причина: ' .. u8(MODULE.AutoSU.reason()))
 		imgui.Separator()
 		if can then
 			imgui.TextDisabled(u8'Ранг позволяет выдать розыск самостоятельно.')
@@ -22544,7 +26351,7 @@ function safery_disable_cursor(gui)
     gui.HideCursor = not active
 end
 ------------------------------------------[ THEMES ]----------------------------------------------
-local function theme_apply_base()
+function theme_apply_base()
 	local dpi = settings.ui.dpi
 	local st = imgui.GetStyle()
 	imgui.SwitchContext()
@@ -22574,7 +26381,7 @@ local function theme_apply_base()
 	return st
 end
 
-local function theme_set_colors(st, colors)
+function theme_set_colors(st, colors)
 	for col, c in pairs(colors) do
 		st.Colors[col] = imgui.ImVec4(c[1], c[2], c[3], c[4])
 	end
@@ -22838,7 +26645,6 @@ function insert_to_cursor(insert_text, buffer)
         while finish > 0 and finish < #current and current:byte(finish + 1) >= 0x80 and current:byte(finish + 1) < 0xC0 do
             finish = finish - 1
         end
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Текст вставлен в выбранную позицию.', message_color)
     else
         start = #current
         finish = #current
@@ -22852,85 +26658,6 @@ function insert_to_cursor(insert_text, buffer)
     MODULE.INPUT.SELECTION_START = new_cursor
     MODULE.INPUT.SELECTION_END = new_cursor
     MODULE.INPUT.USER_MOVED_CURSOR = false
-end
---------------------------------------------[ NETWORKING ]----------------------------------------
-function asyncHttpRequest(method, url, args, resolve, reject)
-    local thread_code = [[
-        return function (method, url, args, is_mobile)
-            local requests = require 'requests'
-			if is_mobile then
-				local effil = require 'effil'
-				if type(args) == "userdata" then args = effil.dump(args) end
-			end
-            local result, response = pcall(requests.request, method, url, args)
-            if result then
-                response.json, response.xml = nil, nil
-                return true, response
-            else
-                return false, response
-            end
-        end
-    ]]
-    local thread_func = assert(loadstring(thread_code))()
-    local request_thread = effil.thread(thread_func)(method, url, args, IS_MOBILE)
-    resolve = resolve or function(...) end
-	reject = reject or function(...) end
-    lua_thread.create(function()
-        local runner = request_thread
-        while true do
-            local ok_status, status = pcall(function() return runner:status() end)
-            if not ok_status then
-                return reject('thread_status_error')
-            end
-            if status == 'completed' then
-                local ok_get, result, response = pcall(function() return runner:get() end)
-                if not ok_get then
-                    return reject('thread_get_error')
-                end
-                if result then
-                    resolve(response)
-                else
-                    reject(response)
-                end
-                return
-            elseif status == 'canceled' or status == 'failed' then
-                return reject(status)
-            end
-            wait(0)
-        end
-    end)
-end
-
-local network_ok, network = pcall(require, 'arizona_network')
-if network_ok and type(network) == 'table' and type(network.init) == 'function' then
-	MODULE.Network = network
-	local network_inited = pcall(network.init, {
-		module = MODULE,
-		imgui = imgui,
-		fa = fa,
-		u8 = u8,
-		settings = settings,
-		config_dir = config_dir,
-		version = thisScript and thisScript().version or '1.8.0',
-		chat_prefix = CHAT_PREFIX,
-		message_color = message_color,
-		encodeJson = encodeJson,
-		decodeJson = decodeJson,
-		asyncHttpRequest = asyncHttpRequest,
-		play_sound = play_sound,
-		notify = notify,
-		get_servers = function() return servers end,
-		get_fraction_mode = get_fraction_mode,
-		get_player_data = function() return modules.player.data end,
-		backup_file_for = backup_file_for,
-		ensure_backup_dir = ensure_backup_dir,
-		copy_file = copy_file,
-		backups_enabled = function() return backups_enabled('network') end,
-		server = settings.network and settings.network.server or nil,
-		disabled = settings.general.disable_device_data == true,
-		enabled = settings.network and settings.network.enabled or nil,
-	})
-    if not network_inited then MODULE.Network = nil end
 end
 ------------------------------------------[ PC KEY ACTIONS ]--------------------------------------
 if not IS_MOBILE then
@@ -22979,40 +26706,563 @@ if not IS_MOBILE then
 end
 MODULE.Cursor = MODULE.Cursor or { want = false, since = 0, applied = nil }
 imgui.OnFrame(
-    function() return isSampAvailable() end,
-    function(player)
-        if IS_MOBILE then return end
-        local ok, active = pcall(sampIsCursorActive)
-        if not ok then return end
-        local want = not active
-        local now = os.clock()
-        if want ~= MODULE.Cursor.want then
-            MODULE.Cursor.want = want
-            MODULE.Cursor.since = now
-        end
-        if MODULE.Cursor.applied == nil then MODULE.Cursor.applied = MODULE.Cursor.want end
-        if now - (MODULE.Cursor.since or 0) >= 0.08 then MODULE.Cursor.applied = MODULE.Cursor.want end
-        player.HideCursor = MODULE.Cursor.applied
-    end
+	function() return isSampAvailable() end,
+	function(player)
+		if not IS_MOBILE then
+			local ok, active = pcall(sampIsCursorActive)
+			if ok then
+				local want = not active
+				local now = os.clock()
+			if want ~= MODULE.Cursor.want then
+				MODULE.Cursor.want = want
+				MODULE.Cursor.since = now
+			end
+			if MODULE.Cursor.applied == nil then MODULE.Cursor.applied = MODULE.Cursor.want end
+			if now - (MODULE.Cursor.since or 0) >= 0.08 then MODULE.Cursor.applied = MODULE.Cursor.want end
+				player.HideCursor = MODULE.Cursor.applied
+			end
+		end
+		local N = MODULE.Notify
+		if type(N) == 'table' and type(N.should_render) == 'function' and type(N.render_overlay) == 'function' then
+		if N.should_render() then N.render_overlay(player) end
+		end
+	end
 )
+if not isMode('none') then
+	imgui.OnFrame(
+		function() return MODULE.Premium.Window[0] end,
+		function(player)
+			local premium = MODULE.Premium
+			local dpi = settings.ui.dpi
+			local light = (settings.ui.theme == 2)
+			local green  = light and imgui.ImVec4(0.05, 0.45, 0.20, 1) or imgui.ImVec4(0.35, 0.85, 0.45, 1)
+			local red    = light and imgui.ImVec4(0.72, 0.08, 0.08, 1) or imgui.ImVec4(0.95, 0.35, 0.35, 1)
+			local muted  = light and imgui.ImVec4(0.45, 0.45, 0.48, 1) or imgui.ImVec4(0.62, 0.64, 0.68, 1)
+			local accent = light and imgui.ImVec4(0.10, 0.40, 0.75, 1) or imgui.ImVec4(0.36, 0.67, 1.00, 1)
+			local gold   = light and imgui.ImVec4(0.60, 0.42, 0.00, 1) or imgui.ImVec4(1.00, 0.80, 0.25, 1)
 
+			local function money(v)
+				local s = tostring(math.floor(tonumber(v) or 0))
+				return (s:reverse():gsub('(%d%d%d)', '%1 '):reverse():gsub('^ ', ''))
+			end
+			local function shade(c, k)
+				return imgui.ImVec4(math.min(1, c.x * k), math.min(1, c.y * k), math.min(1, c.z * k), 1)
+			end
+
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+			if imgui.Begin(fa.SACK_DOLLAR .. u8' Выдача премий сотрудникам ' .. fa.SACK_DOLLAR .. '##premium_window',
+				premium.Window,
+				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+
+				change_dpi()
+				local ok, err = pcall(function()
+					local st = imgui.GetStyle()
+					local W = 350 * dpi
+					imgui.Dummy(imgui.ImVec2(W, 0))
+
+					if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+						premium.Window[0] = false
+					end
+
+					premium.selected = premium.selected or {}
+					local min_a = tonumber(premium.min_amount) or 100000
+					local max_a = tonumber(premium.max_amount) or 20000000
+					local amount = tonumber(ffi.string(premium.amount):match('^%d+$'))
+					local valid = (amount ~= nil) and amount >= min_a and amount <= max_a
+
+					imgui.Text(fa.SACK_DOLLAR .. u8' Сумма на каждый ранг:')
+					imgui.PushItemWidth(290 * dpi)
+					imgui.InputText('##premium_amount', premium.amount, ffi.sizeof(premium.amount), imgui.InputTextFlags.CharsDecimal)
+					imgui.PopItemWidth()
+					imgui.SameLine()
+					if valid then
+						imgui.TextColored(green, u8'$' .. money(amount))
+					elseif amount then
+						imgui.TextColored(red, u8'от ' .. money(min_a) .. u8' до ' .. money(max_a))
+					else
+						imgui.TextDisabled(u8'Введите сумму цифрами')
+					end
+
+					local presets = { 100000, 500000, 1000000, 5000000 }
+					local pw = (W - (#presets - 1) * st.ItemSpacing.x) / #presets
+					for i, v in ipairs(presets) do
+						if i > 1 then imgui.SameLine() end
+						local lbl = (v >= 1000000) and (money(v / 1000000) .. u8'КК') or (money(v / 1000) .. u8'К')
+						if imgui.Button(lbl .. '##premium_preset_' .. i, imgui.ImVec2(pw, 22 * dpi)) then
+							imgui.StrCopy(premium.amount, tostring(v))
+						end
+					end
+
+					local roster = (MODULE.Members and MODULE.Members.all) or {}
+					if premium.roster ~= roster or not premium.counts then
+						local counts, seen = {}, {}
+						for _, member in ipairs(roster) do
+							if member.working and not seen[member.id] then
+								local rank = tonumber(tostring(member.rank_number or ''):match('^%d+'))
+								if rank and rank >= 1 and rank <= 9 then
+									counts[rank] = (counts[rank] or 0) + 1
+									seen[member.id] = true
+								end
+							end
+						end
+						for rank in pairs(premium.selected) do
+							if not counts[rank] then premium.selected[rank] = nil end
+						end
+						premium.roster = roster
+						premium.counts = counts
+					end
+					local counts = premium.counts
+
+					imgui.Separator()
+					local hw = (W - st.ItemSpacing.x) / 2
+					if imgui.Button(fa.SQUARE_CHECK .. u8' Выбрать все##premium_all', imgui.ImVec2(hw, 22 * dpi)) then
+						for r = 1, 9 do if counts[r] then premium.selected[r] = true end end
+					end
+					imgui.SameLine()
+					if imgui.Button(fa.SQUARE .. u8' Снять все##premium_clear', imgui.ImVec2(hw, 22 * dpi)) then
+						for r = 1, 9 do premium.selected[r] = nil end
+					end
+
+					local c2, c3 = 90 * dpi, 195 * dpi
+					local x0 = imgui.GetCursorPosX()
+					imgui.TextColored(muted, u8'Ранг')
+					imgui.SameLine(x0 + c2); imgui.TextColored(muted, u8'В форме')
+					if imgui.IsItemHovered() then imgui.SetTooltip(u8'Сотрудники этого ранга в форме и в сети') end
+					imgui.SameLine(x0 + c3); imgui.TextColored(muted, u8'На игрока')
+					imgui.Separator()
+
+					local ranks, players, total_players = {}, 0, 0
+					for rank = 1, 9 do
+						local count = counts[rank]
+						if count then total_players = total_players + count end
+						local rx = imgui.GetCursorPosX()
+						local sel = premium.selected[rank] == true
+
+						if count then
+							local was_sel = sel
+							if was_sel then imgui.PushStyleColor(imgui.Col.Text, green) end
+							local icon = was_sel and fa.SQUARE_CHECK or fa.SQUARE
+							if imgui.SmallButton(icon .. ' ' .. rank .. '##premium_rank_' .. rank) then
+								if was_sel then
+									premium.selected[rank] = nil
+								else
+									premium.selected[rank] = true
+								end
+							end
+							if was_sel then imgui.PopStyleColor() end
+							
+							if premium.selected[rank] then
+								ranks[#ranks + 1] = rank
+								players = players + count
+							end
+						else
+							imgui.TextDisabled(tostring(rank))
+						end
+
+						imgui.SameLine(rx + c2)
+						if count then imgui.Text(tostring(count)) else imgui.TextDisabled('0') end
+
+						imgui.SameLine(rx + c3)
+						if valid and count then
+							imgui.TextColored(gold, u8'$' .. money(math.floor(amount / count)))
+						else
+							imgui.TextDisabled(u8'-')
+						end
+					end
+
+					imgui.Separator()
+					if total_players == 0 then
+						imgui.TextDisabled(u8'Нет данных о сотрудниках в форме.')
+					end
+					
+					if imgui.Button((fa.ARROWS_ROTATE or fa.CLOCK_ROTATE_LEFT) .. u8' Обновить список сотрудников##premium_refresh', imgui.ImVec2(-1, 22 * dpi)) then
+						if not premium.last_refresh or os.time() - premium.last_refresh > 5 then
+							premium.last_refresh = os.time()
+							if not MODULE.Members.info.check then
+								local md = modules.members and modules.members.data
+								local delay = tonumber(md and md.open_delay) or 250
+								MODULE.Members.open_requested = false
+								MODULE.Members.new = {}
+								MODULE.Members.info.check = true
+								MODULE.Members.flood_retries = 0
+								MODULE.Members.last_open_time = os.time()
+								lua_thread.create(function()
+									wait(delay)
+									MODULE.Members.flood_suppress_until = os.time() + 3
+									sampSendChat("/members")
+								end)
+								net_toast('Обновляю список сотрудников в фоне.', { tone = 'info', title = 'Премии', icon = 'ARROWS_ROTATE' })
+							else
+								net_toast('Дождитесь завершения предыдущего обновления списка.', { tone = 'warn', title = 'Премии', icon = 'HOURGLASS_HALF', sound = true })
+							end
+						end
+					end
+
+					imgui.Text(u8'Выбрано рангов:')
+					imgui.SameLine(); imgui.TextColored(accent, tostring(#ranks))
+					imgui.SameLine(); imgui.TextDisabled(u8'·  сотрудников:')
+					imgui.SameLine(); imgui.TextColored(accent, tostring(players))
+
+					imgui.Text(u8'Общая сумма к выдаче:')
+					imgui.SameLine()
+					if valid and #ranks > 0 then
+						imgui.TextColored(green, u8'$' .. money(amount * #ranks))
+					else
+						imgui.TextDisabled(u8'выберите ранги и сумму')
+					end
+
+					local function give_premium(source)
+						if premium.sending then return end
+						if not valid or #ranks == 0 then
+							net_toast('Выберите ранги и введите корректную сумму.', { tone = 'warn', title = 'Премии', icon = 'TRIANGLE_EXCLAMATION', sound = true })
+							return
+						end
+						local list, sum = ranks, amount
+						premium.sending = true
+						premium.progress = { done = 0, total = #list }
+						for i, rank in ipairs(list) do
+							sampSendChat(('/premium %d %d %d'):format(source, sum, rank))
+							premium.progress.done = i
+							if i < #list then wait(1000) end
+						end
+						wait(400)
+						premium.sending = false
+						premium.progress = nil
+						premium.Window[0] = false
+						net_toast('Премии выданы: ' .. #list .. ' ранг(ов), сумма $' .. money(sum * #list), { tone = 'ok', title = 'Премии', icon = 'SACK_DOLLAR', sound = true })
+					end
+
+					if premium.sending then
+						local p = premium.progress or { done = 0, total = 1 }
+						local frac = (p.total > 0) and (p.done / p.total) or 0
+						imgui.ProgressBar(frac, imgui.ImVec2(-1, 24 * dpi), u8'Выдача... ' .. p.done .. u8' / ' .. p.total)
+						imgui.TextDisabled('Не закрывайте окно до завершения.')
+					else
+						imgui.PushStyleColor(imgui.Col.Button, green)
+						imgui.PushStyleColor(imgui.Col.ButtonHovered, shade(green, 1.15))
+						imgui.PushStyleColor(imgui.Col.ButtonActive, shade(green, 0.85))
+						imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+						if imgui.Button(fa.SACK_DOLLAR .. u8' Выдать с налички (ранг 9)##premium_cash', imgui.ImVec2(W, 28 * dpi)) then
+							lua_thread.create(give_premium, 1)
+						end
+						imgui.PopStyleColor(4)
+
+						imgui.PushStyleColor(imgui.Col.Button, accent)
+						imgui.PushStyleColor(imgui.Col.ButtonHovered, shade(accent, 1.15))
+						imgui.PushStyleColor(imgui.Col.ButtonActive, shade(accent, 0.85))
+						imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+						if imgui.Button((fa.BUILDING or fa.LANDMARK) .. u8' Выдать с казны (ранг 10)##premium_treasury', imgui.ImVec2(W, 28 * dpi)) then
+							lua_thread.create(give_premium, 2)
+						end
+						imgui.PopStyleColor(4)
+					end
+				end)
+
+				if not ok then
+					imgui.TextColored(imgui.ImVec4(1, 0.4, 0.4, 1), u8'Ошибка: ' .. tostring(err))
+				end
+				imgui.PopFont()
+			end
+			imgui.End()
+		end
+	)
+end
+-------------------------------------------[ FINKOVOZ GUI ]----------------------------------------
+if isMode('mafia') then
+	imgui.OnFrame(
+		function() return settings.mafia.finkovozka.enable and MODULE.Finkovoz.Window[0] end,
+		function()
+			local dpi = settings.ui.dpi
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+			imgui.SetNextWindowSize(imgui.ImVec2(500 * dpi, 300 * dpi), imgui.Cond.FirstUseEver)
+			if imgui.Begin(fa.CAR .. u8' Финковозка ' .. fa.CAR, MODULE.Finkovoz.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize) then
+				change_dpi()
+				if not MODULE.Finkovoz.catalog then
+					MODULE.Finkovoz.catalog = {}
+					local bundled_catalog = worked_dir .. '/Finkovoz/Business.json'
+					if not doesFileExist(MODULE.Finkovoz.catalog_path) and doesFileExist(bundled_catalog) then copy_file(bundled_catalog, MODULE.Finkovoz.catalog_path) end
+					local file = io.open(MODULE.Finkovoz.catalog_path, 'rb')
+					if file then
+						local ok, data = pcall(decodeJson, file:read('*a'))
+						file:close()
+						if ok and type(data) == 'table' then
+							for _, entry in ipairs(data) do
+								if type(entry) == 'table' and type(entry.id) == 'number' and type(entry.name) == 'string' then
+									local p = entry.coordinates
+									if type(p) == 'table' and type(p.x) == 'number' and type(p.y) == 'number' and type(p.z) == 'number' then
+										if p.x == 0 and p.y == 0 and p.z == 0 then entry.coordinates = nil end
+										MODULE.Finkovoz.catalog[entry.id] = entry
+									end
+								end
+							end
+						else
+							net_toast('Скачиваю актуальный список бизнесов для финковозки.', { tone = 'info', title = 'Финковозка', icon = 'DOWNLOAD' })
+							downloadFileFromUrlToPath(FINKAVOZ_BASE .. 'Business.json', MODULE.Finkovoz.catalog_path, nil, function() MODULE.Finkovoz.catalog = nil end)
+						end
+					else
+						net_toast('Скачиваю актуальный список бизнесов для финковозки.', { tone = 'info', title = 'Финковозка', icon = 'DOWNLOAD' })
+						downloadFileFromUrlToPath(FINKAVOZ_BASE .. 'Business.json', MODULE.Finkovoz.catalog_path, nil, function() MODULE.Finkovoz.catalog = nil end)
+					end
+					MODULE.Finkovoz.candidates, MODULE.Finkovoz.display = nil, nil
+					if MODULE.Finkovoz.scan and os.time() >= MODULE.Finkovoz.scan.deadline then MODULE.Finkovoz.scan = nil end
+				end
+
+				imgui.CenterText(MODULE.Finkovoz.summary)
+				imgui.SameLine()
+				if imgui.SmallButton(u8'Обновить') or MODULE.Finkovoz.scan_requested then
+					MODULE.Finkovoz.scan_requested = nil
+					local now = os.time()
+					if not MODULE.Finkovoz.scan or now >= MODULE.Finkovoz.scan.deadline then
+						MODULE.Finkovoz.scan = {rows = {}, deadline = now + MODULE.Finkovoz.scan_timeout}
+						sampSendChat('/mbiz')
+					end
+				end
+				local free_space = math.max(0, settings.mafia.finkovozka.max - MODULE.Finkovoz.cargo)
+				imgui.CenterText(u8'В грузовике: $' .. MODULE.Finkovoz.format_amount(MODULE.Finkovoz.cargo) .. ' / $' ..
+					MODULE.Finkovoz.format_amount(settings.mafia.finkovozka.max) .. u8', можно загрузить ещё $' .. MODULE.Finkovoz.format_amount(free_space))
+				imgui.Separator()
+
+				if MODULE.Finkovoz.income then
+					MODULE.Finkovoz.update_recommendation(imgui.GetTime())
+					if settings.mafia.finkovozka.auto_route then imgui.TextWrapped(u8'Включена сортировка по ближайшему маршруту.') end
+					if imgui.BeginChild('##finkovoz_income', imgui.ImVec2(0, 0), true) then
+						imgui.Columns(3, '##finkovoz_income_columns', false)
+						imgui.SetColumnWidth(0, 200 * dpi)
+						imgui.SetColumnWidth(1, 150 * dpi)
+						for _, label in ipairs({'Бизнес', 'Баланс финки', 'Расстояние'}) do
+							imgui.Text(u8(label))
+							imgui.NextColumn()
+						end
+						imgui.Separator()
+						imgui.ClippedList(MODULE.Finkovoz.display.rows, function(row)
+							if imgui.SmallButton(row.label .. '##finka_route') then
+								sampSendChat('/findibiz ' .. row.id)
+								MODULE.Finkovoz.Window[0] = false
+							end
+							imgui.NextColumn()
+							imgui.Text(row.profit)
+							imgui.NextColumn()
+							imgui.Text(row.distance and (math.floor(row.distance) .. u8' м') or '-')
+							imgui.NextColumn()
+						end)
+						imgui.Columns(1)
+					end
+					imgui.EndChild()
+				end
+				imgui.PopFont()
+			end
+			imgui.End()
+		end
+	)
+end
+--------------------------------------------[ NETWORKING ]----------------------------------------
+local HTTP_ERRORS = {
+	compile_error       = 'не удалось подготовить запрос',
+	thread_create_error = 'не удалось создать поток запроса',
+	thread_start_error  = 'не удалось запустить поток запроса',
+	thread_status_error = 'не удалось получить статус запроса',
+	thread_get_error    = 'не удалось получить ответ сервера',
+	timeout             = 'превышено время ожидания ответа',
+	canceled            = 'запрос отменён',
+	cancelled           = 'запрос отменён',
+	failed              = 'запрос завершился ошибкой',
+	disabled            = 'мессенджер отключён',
+	busy                = 'слишком много запросов, подождите',
+	no_http             = 'HTTP-модуль недоступен',
+	pcall_failed        = 'не удалось запустить запрос',
+	bad_response        = 'некорректный ответ сервера',
+	network             = 'ошибка сети',
+	network_error       = 'ошибка сети',
+}
+
+local function ru_http_error(err)
+	local key = tostring(err or '')
+	if key == '' then return 'неизвестная ошибка' end
+	if HTTP_ERRORS[key] then return HTTP_ERRORS[key] end
+	local low = key:lower()
+	if low:find('timeout', 1, true) or low:find('timed out', 1, true) then return HTTP_ERRORS.timeout end
+	if low:find('getaddrinfo', 1, true) or low:find('resolve', 1, true) or low:find('name or service', 1, true) then return 'не удалось определить адрес сервера' end
+	if low:find('ssl', 1, true) or low:find('certificate', 1, true) or low:find('handshake', 1, true) then return 'ошибка защищённого соединения' end
+	if low:find('closed', 1, true) or low:find('refused', 1, true) or low:find('connection reset', 1, true) then return 'соединение с сервером прервано' end
+	if low:find('effil', 1, true) or low:find('requests', 1, true) or low:find('%.lua:%d+') then return 'ошибка сетевого модуля' end
+	if #key > 120 then return 'ошибка сети' end
+	return key
+end
+
+function asyncHttpRequest(method, url, args, resolve, reject)
+	resolve = resolve or function(...) end
+	reject = reject or function(...) end
+	local function safe_resolve(...)
+		local ok, err = pcall(resolve, ...)
+		if not ok then print('[HTTP] ошибка в обработчике ответа: ' .. tostring(err)) end
+	end
+	local function safe_reject(err)
+		local raw = tostring(err or '')
+		local human = ru_http_error(raw)
+		if MODULE.DEBUG and human ~= raw then print('[HTTP] отказ: ' .. raw) end
+		local ok, e = pcall(reject, human)
+		if not ok then print('[HTTP] ошибка в обработчике отказа: ' .. tostring(e)) end
+	end
+	local thread_code = [[
+		return function (method, url, args, is_mobile)
+			local requests = require 'requests'
+			if is_mobile then
+				local effil = require 'effil'
+				if type(args) == "userdata" then args = effil.dump(args) end
+			end
+			local result, response = pcall(requests.request, method, url, args)
+			if result then
+				response.json, response.xml = nil, nil
+				return true, response
+			else
+				return false, response
+			end
+		end
+	]]
+	local ok_chunk, chunk = pcall(loadstring, thread_code)
+	if not ok_chunk or type(chunk) ~= 'function' then return safe_reject('compile_error') end
+	local ok_fn, inner = pcall(chunk)
+	if not ok_fn or type(inner) ~= 'function' then return safe_reject('compile_error') end
+	if type(effil) ~= 'table' or type(effil.thread) ~= 'function' then return safe_reject('no_http') end
+	local ok_thr, factory = pcall(effil.thread, inner)
+	if not ok_thr or not factory then return safe_reject('thread_create_error') end
+	local ok_start, runner = pcall(factory, method, url, args, IS_MOBILE)
+	if not ok_start or not runner then return safe_reject('thread_start_error') end
+	lua_thread.create(function()
+		local deadline = os.time() + 30
+		local function norm_status(value)
+			if type(value) == 'table' then
+				value = value.status or value[1] or value.state or value.result or value.name or ''
+			end
+			return tostring(value or '')
+		end
+		while true do
+			if os.time() > deadline then
+				pcall(function() runner:cancel() end)
+				return safe_reject('timeout')
+			end
+			local ok_status, raw_status = pcall(function() return runner:status() end)
+			if not ok_status then return safe_reject('thread_status_error') end
+			if MODULE.DEBUG and not MODULE._effil_status_logged then
+				MODULE._effil_status_logged = true
+				local shown
+				if type(raw_status) == 'table' then
+					shown = tostring(raw_status.status or raw_status[1] or raw_status.state or raw_status.result or raw_status.name or '(таблица без полей)')
+				else
+					shown = tostring(raw_status)
+				end
+				print('effil status: type=' .. type(raw_status) .. ' value=' .. shown)
+			end
+			local status = norm_status(raw_status)
+			if status == 'completed' then
+				local ok_get, result, response = pcall(function() return runner:get() end)
+				if not ok_get then return safe_reject('thread_get_error') end
+				if result then safe_resolve(response) else safe_reject(response) end
+				return
+			elseif status == 'canceled' or status == 'failed' then
+				return safe_reject(status)
+			end
+			wait(50)
+		end
+	end)
+end
+
+local net = {}
+function load_network()
+	if MODULE.Network and type(MODULE.Network.toggle) == 'function' then return true end
+	local network_ok, network = pcall(require, 'arizona_network')
+	if not network_ok or type(network) ~= 'table' or type(network.init) ~= 'function' then
+		local reason = network_ok and 'файл lib/arizona_network.lua повреждён' or tostring(network)
+		print('[Messenger] библиотека не загружена: ' .. reason)
+		net_toast('Библиотека мессенджера не загружена. Проверьте lib/arizona_network.lua или подключите интернет.', { tone = 'err', title = 'Мессенджер', icon = 'COMMENTS', ttl = 10 })
+		return false
+	end
+	local ok_init, err_init = pcall(network.init, {
+		module = MODULE,
+		modules = modules,
+		imgui = imgui,
+		fa = fa,
+		u8 = u8,
+		settings = settings,
+		config_dir = config_dir,
+		version = thisScript and thisScript().version or '2.0.0',
+		chat_prefix = CHAT_PREFIX,
+		message_color = message_color,
+		encodeJson = encodeJson,
+		decodeJson = decodeJson,
+		asyncHttpRequest = asyncHttpRequest,
+		play_sound = play_sound,
+		notify = notify,
+		device = IS_MOBILE and 'MOBILE' or 'PC',
+		get_servers = function() return servers end,
+		get_fraction_mode = get_fraction_mode,
+		get_player_data = function() return modules.player.data end,
+		get_my_id = function()
+			local ok, id = pcall(function() return select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)) end)
+			return ok and tonumber(id) or -1
+		end,
+		backup_file_for = backup_file_for,
+		ensure_backup_dir = ensure_backup_dir,
+		copy_file = copy_file,
+		backups_enabled = function() return backups_enabled('network') end,
+		server = settings.network and settings.network.server or nil,
+		disabled = settings.general.disable_device_data == true,
+		enabled = settings.network and settings.network.enabled or nil,
+	})
+	if ok_init then
+		MODULE.Network = network
+		net = network
+		return true
+	end
+	MODULE.Network = nil
+	net = {}
+	local reason = tostring(err_init or '')
+	print('[Messenger] инициализация не удалась: ' .. reason)
+	net_toast('Мессенджер не запущен: ' .. ru_http_error(reason), { tone = 'err', title = 'Мессенджер', icon = 'COMMENTS', ttl = 10 })
+	return false
+end
 --------------------------------------------[ TERMINATE ]------------------------------------------
 function onScriptTerminate(script, game_quit)
 	if script ~= thisScript() then return end
-	if _G.__ah_planned_reload then _G.__ah_planned_reload = false return end
-	local planned_unload = (_G.__ah_planned_unload == true) _G.__ah_planned_unload = false
+	local planned_reload = (_G.__ah_planned_reload == true)
+	local planned_unload = (_G.__ah_planned_unload == true)
+	_G.__ah_planned_reload, _G.__ah_planned_unload = false, false
+	if game_quit then return end
 	pcall(function()
-		if MODULE.Network and MODULE.Network.stop then pcall(MODULE.Network.stop) end
-		if planned_unload then
-			if MODULE.InfraredVision then pcall(setInfraredVision, false) end
-			if MODULE.NightVision then pcall(setNightVision, false) end
-		end
-		if game_quit or reload_script or planned_unload then return end
+		local cc = MODULE.CruiseControl
+		if cc and (cc.active or cc.pursuit_active) and type(cruise_deactivate) == 'function' then pcall(cruise_deactivate) end
+		if MODULE.Edgo and MODULE.Edgo.badge and MODULE.Edgo.badge.active and type(MODULE.Edgo.close_phone) == 'function' then pcall(MODULE.Edgo.close_phone) end
+		if MODULE.AutoDoor and type(MODULE.AutoDoor.stop_loop) == 'function' then pcall(MODULE.AutoDoor.stop_loop) end
+		if MODULE.WeatherTime and type(MODULE.WeatherTime.stop) == 'function' then pcall(MODULE.WeatherTime.stop) end
+		if MODULE.CamHack and MODULE.CamHack.active and type(camhack_off) == 'function' then pcall(camhack_off) end
+		if type(clear_camhack_hotkeys) == 'function' then pcall(clear_camhack_hotkeys) end
+		if MODULE.FOV and MODULE.FOV.active then pcall(cameraSetLerpFov, 101.0, 101.0, 1000, IS_MOBILE and true or 1) end
 		if MODULE.InfraredVision then pcall(setInfraredVision, false) end
 		if MODULE.NightVision then pcall(setNightVision, false) end
-		local msg1 = '[' .. tostring(CHAT_PREFIX or '') .. '] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!'
-		local msg2 = '[' .. tostring(CHAT_PREFIX or '') .. '] {ffffff}Используйте ' .. tostring(message_color_hex or '') .. 'CTRL {ffffff}+ ' .. tostring(message_color_hex or '') .. 'R {ffffff}чтобы перезапустить хелпер.'
-		pcall(sampAddChatMessage, msg1, message_color)
-		if not IS_MOBILE then pcall(sampAddChatMessage, msg2, message_color) end
+		if MODULE.Network and type(MODULE.Network.stop) == 'function' then pcall(MODULE.Network.stop) end
+		if type(logo_release_all) == 'function' then pcall(logo_release_all) end
+		if _G.__crosshair_font then
+			pcall(renderFreeFont, _G.__crosshair_font)
+			_G.__crosshair_font, _G.__crosshair_font_nm, _G.__crosshair_font_sz = nil, nil, nil
+		end
+		if _G.__notify_sound_stream then
+			pcall(setAudioStreamState, _G.__notify_sound_stream, 0)
+			pcall(removeAudioStream, _G.__notify_sound_stream)
+			_G.__notify_sound_stream = nil
+		end
+		if MODULE.Binder and MODULE.Binder.state then
+			MODULE.Binder.state.isActive = false
+			MODULE.Binder.state.isPause = false
+			MODULE.Binder.state.isStop = false
+		end
+	end)
+	if planned_reload or planned_unload or reload_script then return end
+	pcall(function()
+		local prefix = tostring(CHAT_PREFIX or '')
+		local hex = tostring(message_color_hex or '')
+		pcall(sampAddChatMessage, '[' .. prefix .. '] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!', message_color)
+		if not IS_MOBILE then
+			pcall(sampAddChatMessage, '[' .. prefix .. '] {ffffff}Используйте ' .. hex .. 'CTRL {ffffff}+ ' .. hex .. 'R {ffffff}чтобы перезапустить хелпер.', message_color)
+		end
 	end)
 end
