@@ -1,10 +1,8 @@
--- LIB_VERSION: 1.1
+-- LIB_VERSION: 1.2
 local M = {}
 M.enabled            = false
 M.loop_started       = false
-M.generation         = 0
 M._error_logged      = false
-M.notify_func        = nil
 M.TICK_MS            = 33
 M.CACHE_TTL          = 0.25
 M.CACHE_MOVE_SQ      = 225
@@ -17,6 +15,7 @@ M.HEADING_TOL        = 3
 M.NOTIFY_COOLDOWN    = 5000
 M.last_no_key_notify = 0
 M.last_trigger       = 0
+M.last_tick          = 0
 M.cached_targets     = {}
 M.last_cache_update  = 0
 
@@ -41,6 +40,8 @@ local function isMonetLoader()
 end
 
 local function isValidHeading(h, tol)
+    h = tonumber(h)
+    if not h then return false end
     tol = tonumber(tol) or 3
     local function near(target)
         local d = math.abs((h - target + 180) % 360 - 180)
@@ -54,8 +55,11 @@ local function sendKeyForCar()
 end
 
 local function sendClickKeySync()
+    if not sampIsLocalPlayerSpawned() then return end
     if not sync_mem then sync_mem = allocateMemory(68) end
+    if not sync_mem then return end
     local _, myId = sampGetPlayerIdByCharHandle(PLAYER_PED)
+    if not myId or myId < 0 then return end
     sampStorePlayerOnfootData(myId, sync_mem)
     setStructElement(sync_mem, 36, 1, getCurrentCharWeapon(PLAYER_PED) + 192, true)
     sampSendOnfootData(sync_mem)
@@ -87,8 +91,14 @@ local function update_object_cache(px, py, pz)
             local model = getObjectModel(h)
             local kind = DOOR_MODELS[model] and 1 or (BARRIER_MODELS[model] and 2 or 0)
             if kind ~= 0 then
-                local ok, x, y, z = getObjectCoordinates(h)
-                if ok then
+                local a, b, c, d = getObjectCoordinates(h)
+                local x, y, z
+                if type(a) == 'boolean' then
+                    if a then x, y, z = b, c, d end
+                elseif type(a) == 'number' then
+                    x, y, z = a, b, c
+                end
+                if type(x) == 'number' and type(y) == 'number' and type(z) == 'number' then
                     n = n + 1
                     targets[n] = { h = h, m = model, k = kind, x = x, y = y, z = z }
                     seen[h] = true
@@ -106,11 +116,9 @@ end
 
 function M.check()
     if not M.enabled then return end
+    if sampIsChatInputActive() or sampIsDialogActive() then return end
     if not isMonetLoader() then
-        if sampIsChatInputActive() or sampIsDialogActive()
-            or isSampfuncsConsoleActive() or sampIsCursorActive() then
-            return
-        end
+        if isSampfuncsConsoleActive() or sampIsCursorActive() then return end
     end
     local px, py, pz = getCharCoordinates(PLAYER_PED)
     local t = os_clock()
@@ -158,12 +166,7 @@ function M.check()
         end
     end
     if stale then update_object_cache(px, py, pz) end
-    local target = best_door or best_bar
-    if target then
-        sendOpenPacket(inCar)
-        obj_cd[target.h] = now
-        M.last_trigger = now
-    end
+    return best_door or best_bar, inCar
 end
 
 function M.handleNoKeyMessage(text)
@@ -175,31 +178,41 @@ function M.handleNoKeyMessage(text)
     return true
 end
 
+function M.tick()
+	if not M.enabled or not M.loop_started then return end
+	local now = os_clock() * 1000
+	if now - M.last_tick < M.TICK_MS then return end
+	M.last_tick = now
+	local ok, target, inCar = xpcall(M.check, debug.traceback)
+	if ok then
+		if target then
+			sendOpenPacket(inCar)
+			obj_cd[target.h] = now
+			M.last_trigger = now
+		end
+	elseif not M._error_logged then
+		M._error_logged = true
+		print('ошибка AutoDoor: ' .. tostring(target))
+	end
+end
+
 function M.start_loop()
     if M.loop_started then return end
     M.loop_started = true
     M._error_logged = false
-    M.generation = M.generation + 1
-    local gen = M.generation
     M.last_cache_update = 0
+    M.last_tick = 0
     obj_cd = {}
-    lua_thread.create(function()
-        while M.enabled and M.loop_started and M.generation == gen do
-            wait(M.TICK_MS)
-            local ok, err = pcall(M.check)
-            if not ok and not M._error_logged then
-                M._error_logged = true
-                print('[AutoDoor] Ошибка в check(): ' .. tostring(err))
-            end
-        end
-        M.loop_started = false
-    end)
 end
 
 function M.stop_loop()
     M.loop_started = false
     M.cached_targets = {}
     obj_cd = {}
+    if sync_mem then
+        if type(freeMemory) == 'function' then freeMemory(sync_mem) end
+        sync_mem = nil
+    end
 end
 
 function M.set_enabled(value)
@@ -207,9 +220,8 @@ function M.set_enabled(value)
     if M.enabled then M.start_loop() else M.stop_loop() end
 end
 
-function M.init(settings, notify_func)
+function M.init(settings)
     M.enabled = settings.general.auto_door == true
-    M.notify_func = notify_func
     if M.enabled then M.start_loop() end
     return M
 end
