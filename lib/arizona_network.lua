@@ -1,6 +1,8 @@
--- LIB_VERSION: 1.3
+-- LIB_VERSION: 1.4
+
 local M = {}
-M.version = '1.3'
+local IS_MOBILE = (MONET_VERSION ~= nil)
+M.version = '1.4'
 M.ctx = nil
 M.base_url = ''
 M.default_url = 'https://my-helper-api.greentechyt-helper.workers.dev'
@@ -57,7 +59,11 @@ M.last_group_mention_at = 0
 M.MENTION_COOLDOWN = 120
 M.last_send_at = 0
 M.SEND_COOLDOWN = 10
+M.SEND_CD_STEPS = { 5, 7, 10, 12, 15 }
+M.SEND_CD_DECAY = 20
+M._send_cd_level = 1
 M.SYNC_INTERVAL = 30
+M.BACKGROUND_SYNC_INTERVAL = 60
 M.HEARTBEAT_INTERVAL = 90
 M.USERS_INTERVAL = 60
 M.CROWNS_INTERVAL = 60
@@ -77,6 +83,25 @@ local admin_ok, admin_mod = pcall(require, 'arizona_admin')
 M.admin = admin_ok and admin_mod or nil
 local dkjson_ok, dkjson = pcall(require, 'dkjson')
 local ffi_ok, ffi = pcall(require, 'ffi')
+local ICON_CACHE = {}
+local T_CACHE = {}
+local _fa_src, _fa_px = nil, nil
+local function fa_read(src, k) return src[k] end
+local function fa_proxy(src)
+	if _fa_px and _fa_src == src then return _fa_px end
+	_fa_src = src
+	_fa_px = setmetatable({}, { __index = function(_, k)
+		if type(k) ~= 'string' then return nil end
+		local v = ICON_CACHE[k]
+		if v == nil then
+			local ok, r = pcall(fa_read, src, k)
+			v = (ok and type(r) == 'string' and r ~= '') and r or false
+			ICON_CACHE[k] = v
+		end
+		return v or nil
+	end })
+	return _fa_px
+end
 if ffi_ok then
     pcall(ffi.cdef, [[
         int __stdcall GetVolumeInformationA(const char* root, char* volume, unsigned long volume_size, unsigned long* serial, unsigned long* max_component, unsigned long* flags, char* fs, unsigned long fs_size);
@@ -108,12 +133,39 @@ local SERVER_ERRORS = {
     admin_nick_protected = 'ник зарезервирован за администратором - используйте свой HWID',
 }
 
+local NET_ERRORS = {
+	disabled            = 'мессенджер отключён',
+	busy                = 'слишком много запросов, подождите',
+	no_http             = 'HTTP-модуль недоступен',
+	pcall_failed        = 'не удалось запустить запрос',
+	compile_error       = 'ошибка подготовки запроса',
+	thread_create_error = 'не удалось создать поток запроса',
+	thread_start_error  = 'не удалось запустить поток запроса',
+	thread_status_error = 'не удалось получить статус запроса',
+	thread_get_error    = 'не удалось получить ответ сервера',
+	timeout             = 'превышено время ожидания ответа',
+	canceled            = 'запрос отменён',
+	cancelled           = 'запрос отменён',
+	failed              = 'запрос завершился ошибкой',
+	bad_response        = 'некорректный ответ сервера',
+	bad_action          = 'некорректное действие',
+	queue_full          = 'очередь запросов переполнена',
+	network             = 'ошибка сети',
+}
+
+local function ru_net_error(err)
+	local key = tostring(err or '')
+	if key == '' then return 'неизвестная ошибка' end
+	return NET_ERRORS[key] or SERVER_ERRORS[key] or key
+end
+
 local function one_line(t)
     local s = tostring(t):gsub('[\r\n]+', '. '):gsub('%.%s*%.', '.'):gsub('%s+', ' ')
     return s:gsub('^%s+', ''):gsub('%s+$', '')
 end
 
 local function is_utf8_string(text)
+    if not text:find('[\128-\255]') then return true end
     local i, length = 1, #text
     while i <= length do
         local c = text:byte(i)
@@ -123,6 +175,9 @@ local function is_utf8_string(text)
             i = i + 2
         elseif c >= 0xE0 and c <= 0xEF then
             if i + 2 > length or text:byte(i + 1) < 0x80 or text:byte(i + 1) > 0xBF or text:byte(i + 2) < 0x80 or text:byte(i + 2) > 0xBF then return false end
+            local c1 = text:byte(i + 1)
+            if c == 0xE0 and c1 < 0xA0 then return false end
+            if c == 0xED and c1 > 0x9F then return false end
             i = i + 3
         elseif c >= 0xF0 and c <= 0xF4 then
             if i + 3 > length then return false end
@@ -142,7 +197,19 @@ end
 
 local su8
 local function trim(text) return (tostring(text or ''):gsub('^%s+', ''):gsub('%s+$', '')) end
-local function utf8_cut(s, n) s = tostring(s) if #s <= n then return s end local cut = s:sub(1, n) return cut:gsub('[\192-\255][\128-\191]*$', '') end
+local function utf8_cut(s, n)
+    s = tostring(s)
+    if #s <= n then return s end
+    local cut = s:sub(1, n)
+    local lead = cut:find('[\194-\244][\128-\191]*$')
+    if lead then
+        local seq = cut:sub(lead)
+        local b = seq:byte(1)
+        local need = (b < 0xE0 and 2) or (b < 0xF0 and 3) or 4
+        if #seq < need then cut = cut:sub(1, lead - 1) end
+    end
+    return cut
+end
 
 function M.to_utf8(text)
     local value = tostring(text or '')
@@ -151,27 +218,80 @@ function M.to_utf8(text)
 end
 
 local function ru_system_text(t)
-    local low = tostring(t):lower()
+    local s = tostring(t)
+    local low = s:lower()
+    local best_key, best_val
     for k, v in pairs(SERVER_ERRORS) do
-        if low:find(k, 1, true) then 
-            local result = v
-            if not is_utf8_string(result) then
-                result = su8(result)
-            end
-            return result 
+        if low == k or low:find('%f[%a_]' .. k .. '%f[^%a_]') then
+            if not best_key or #k > #best_key then best_key, best_val = k, v end
         end
     end
-    local original = tostring(t)
-    if not is_utf8_string(original) then
-        return su8(original)
+    if best_val then
+        local result = best_val
+        if not is_utf8_string(result) then result = su8(result) end
+        return result
     end
-    return original
+	local original = tostring(t)
+	if not is_utf8_string(original) then
+		return su8(original)
+	end
+	return original
+end
+
+local function ru_event_text(t)
+	local s = tostring(t or '')
+	if s:match('^[%w_]+$') then return ru_system_text(s) end
+	return M.to_utf8(s)
+end
+
+local notify_ok, notify_mod = pcall(require, 'arizona_notify')
+M.notify = notify_ok and notify_mod or nil
+
+local function notify_push(card)
+	local n = M.notify
+	if n and type(n.push) == 'function' then n.push(card) end
+end
+
+local function notify_cd(key, until_ts, label)
+	local n = M.notify
+	if n and type(n.cd) == 'function' then n.cd(key, until_ts, label) end
+end
+
+function M.toast(text, opts)
+	opts = type(opts) == 'table' and opts or {}
+	local body = tostring(text or '')
+	if body == '' then return false end
+	local n = M.notify
+	if n and type(n.helper) == 'function' then
+		n.helper({
+			text = body,
+			title = opts.title,
+			tone = opts.tone,
+			ttl = opts.ttl,
+			key = opts.key,
+			icon = opts.icon,
+			chat = opts.chat == true,
+			sound = opts.sound == true,
+		})
+		return true
+	end
+	if opts.chat ~= false then M.print(body) end
+	return false
+end
+
+local function notif_on(key)
+    local n = (ctx().settings and ctx().settings.notifications) or {}
+    return n[key] ~= false
 end
 
 local function notice(text, kind)
+    if not notif_on('messenger') then return end
     local final_text = M.to_utf8(tostring(text))
     M.notices = M.notices or {}
     local now = os.time()
+    if kind == 'err' then
+        notify_push({ kind = 'system', tone = 'err', key = 'e|' .. final_text, nick = '', title = M.to_utf8('Ошибка'), text = final_text, until_ts = now + 6 })
+    end
     for _, n in ipairs(M.notices) do
         if n.text == final_text then
             n.until_ts = now + 6
@@ -223,8 +343,16 @@ local function avatar_sig_of(mode, icon, bg, fg, outline)
     }, '|')
 end
 
+local _my_av_val, _my_av_at = nil, 0
 function M.my_avatar()
-    return norm_avatar(M.avatar_mode, M.avatar_icon, M.avatar_bg, M.avatar_fg, M.avatar_outline)
+    local t = os.clock()
+    if _my_av_val and t - _my_av_at < 0.5 then
+        local v = _my_av_val
+        return v[1], v[2], v[3], v[4], v[5]
+    end
+    local m, ic, bg, fg, o = norm_avatar(M.avatar_mode, M.avatar_icon, M.avatar_bg, M.avatar_fg, M.avatar_outline)
+    _my_av_val, _my_av_at = { m, ic, bg, fg, o }, t
+    return m, ic, bg, fg, o
 end
 
 local function store_user_avatar(nick, item)
@@ -235,28 +363,32 @@ local function store_user_avatar(nick, item)
 end
 
 local function resolve_other_avatar(sender, message)
-    local has_msg = type(message) == 'table' and (
-        message.avatar_mode ~= nil or message.avatar_icon ~= nil or
-        (message.avatar_bg ~= nil and message.avatar_bg ~= '')
-    )
-    if has_msg then
-        return norm_avatar(message.avatar_mode, message.avatar_icon, message.avatar_bg, message.avatar_fg, message.avatar_outline)
+    if type(message) == 'table' then
+        local av = message._av
+        if av then return av[1], av[2], av[3], av[4], av[5] end
+        if message.avatar_mode ~= nil or message.avatar_icon ~= nil or (message.avatar_bg ~= nil and message.avatar_bg ~= '') then
+            local m, ic, bg, fg, o = norm_avatar(message.avatar_mode, message.avatar_icon, message.avatar_bg, message.avatar_fg, message.avatar_outline)
+            message._av = { m, ic, bg, fg, o }
+            return m, ic, bg, fg, o
+        end
     end
     local ua = M.user_avatars[sender]
     if ua then return ua.mode, ua.icon, ua.bg, ua.fg, ua.outline end
     return 'letters', 'FACE_SMILE', nil, nil, 0
 end
 
+local _outline_col = nil
 local function draw_glyph_outlined(imgui, dl, x, y, txt, col_u32, outline)
-    if outline and outline > 0 then
-        local oc = imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.85))
-        for ox = -outline, outline do
-            for oy = -outline, outline do
-                if ox ~= 0 or oy ~= 0 then dl:AddText(imgui.ImVec2(x + ox, y + oy), oc, txt) end
-            end
-        end
-    end
-    dl:AddText(imgui.ImVec2(x, y), col_u32, txt)
+	if outline and outline > 0 then
+		if not _outline_col then
+			_outline_col = imgui.GetColorU32Vec4(imgui.ImVec4(0, 0, 0, 0.85))
+		end
+		dl:AddText(imgui.ImVec2(x - outline, y), _outline_col, txt)
+		dl:AddText(imgui.ImVec2(x + outline, y), _outline_col, txt)
+		dl:AddText(imgui.ImVec2(x, y - outline), _outline_col, txt)
+		dl:AddText(imgui.ImVec2(x, y + outline), _outline_col, txt)
+	end
+	dl:AddText(imgui.ImVec2(x, y), col_u32, txt)
 end
 
 local http
@@ -270,8 +402,9 @@ function M.apply_reactions(map)
             local out = {}
         for icon, data in pairs(icons) do
             if type(data) == 'table' then
-                out[icon] = { n = tonumber(data.n or data.count) or 0, mine = data.mine == true or data.mine == 1 }
-            elseif type(data) == 'number' then
+                local nn = tonumber(data.n or data.count) or 0
+                if nn > 0 then out[icon] = { n = nn, mine = data.mine == true or data.mine == 1 } end
+            elseif type(data) == 'number' and data > 0 then
                 out[icon] = { n = data, mine = false }
             end
         end
@@ -295,25 +428,56 @@ function M.toggle_reaction(id, icon, server)
 end
 
 function M.report_message(msg)
-    if type(msg) ~= 'table' then return end
+    if type(msg) ~= 'table' then return false end
+    local mid = tonumber(msg.id) or 0
+    if mid <= 0 then return false end
+    if msg.deleted then
+        M.toast('Это сообщение уже удалено.', { tone = 'warn', title = 'Жалоба', icon = 'TRASH_CAN', chat = true })
+        return false
+    end
+    local my = M.get_nick()
+    if my ~= '' and tostring(msg.sender or '') == my then
+        M.toast('На своё сообщение жаловаться не нужно.', { tone = 'warn', title = 'Жалоба', icon = 'FLAG' })
+        return false
+    end
+    local now = os.time()
+    local left = 30 - (now - (M._last_report_at or 0))
+    if left > 0 then
+        M.toast('Жалобу можно отправить раз в 30 секунд. Подождите ' .. left .. ' с.', { tone = 'warn', title = 'Жалоба', icon = 'CLOCK' })
+        return false
+    end
+    M._last_report_at = now
     local payload = {
-    kind = 'message', message_id = tonumber(msg.id) or 0, server = tonumber(msg.server) or tonumber(M.get_server()) or 1,
-    sender = tostring(msg.sender or ''), text = tostring(msg.text or ''),
-    problem = 'Жалоба на сообщение в мессенджере', actions = '',
-    version = ctx().version or '1.8.0', channel = (ctx().settings and ctx().settings.general and ctx().settings.general.beta_tester) and 'beta' or 'stable'
+        kind = 'message', message_id = mid,
+        server = tonumber(msg.server) or tonumber(M.get_server()) or 1,
+        sender = tostring(msg.sender or ''), text = tostring(msg.text or ''),
+        problem = 'Жалоба на сообщение в мессенджере', actions = '',
+        version = ctx().version or '2.0.0',
+        channel = (ctx().settings and ctx().settings.general and ctx().settings.general.beta_tester) and 'beta' or 'stable',
     }
-    M.send_report(payload, function(ok)
-    if ok then notice('Жалоба отправлена модератору', 'ok') else notice('Не удалось отправить жалобу', 'err') end
+    M.send_report(payload, function(ok, data)
+        if ok then
+            M.toast('Жалоба отправлена модератору.', { tone = 'ok', title = 'Жалоба', icon = 'FLAG', chat = true })
+        else
+            local code = type(data) == 'table' and data.error or nil
+            if code == 'rate_limit' then M._last_report_at = os.time() end
+            M.toast('Жалоба не отправлена: ' .. ru_net_error(code or 'network'), { tone = 'err', title = 'Жалоба', icon = 'TRIANGLE_EXCLAMATION', ttl = 10 })
+        end
     end)
+    return true
 end
 
-function M.send_report(payload, callback)
+function M.send_report(payload, callback, _retry)
     if type(payload) ~= 'table' then return false end
     payload.kind = payload.kind == 'message' and 'message' or 'support'
     payload.server = tonumber(payload.server) or tonumber(M.get_home_server()) or 1
-    payload.version = payload.version or ctx().version or '1.8.0'
+    payload.version = payload.version or ctx().version or '2.0.0'
     payload.channel = payload.channel or ((ctx().settings and ctx().settings.general and ctx().settings.general.beta_tester) and 'beta' or 'stable')
     http('POST', '/reports', payload, function(data)
+    if type(data) == 'table' and data.error == 'unauthorized' and not _retry then
+    M.handle_unauthorized(function() M.send_report(payload, callback, true) end)
+    return
+    end
     local ok = type(data) == 'table' and data.ok == true
     if type(callback) == 'function' then pcall(callback, ok, data) end
     end, function(err)
@@ -365,7 +529,7 @@ M.avatar_mode = M.avatar_mode or 'letters'
 M.avatar_icon = M.avatar_icon or 'FACE_SMILE'
 M.avatar_outline = M.avatar_outline or 1.0
 
-local SU8_CACHE = {}
+local SU8_CACHE, SU8_CACHE_N = {}, 0
 su8 = function(v)
     if type(v) ~= 'string' then
         if v == nil then return '' end
@@ -380,8 +544,9 @@ su8 = function(v)
         if not u8 then return v end
         local ok, r = pcall(u8, v)
         local res = (ok and r) or v
-        if #SU8_CACHE >= 2048 then SU8_CACHE = {} end
+        if SU8_CACHE_N >= 2048 then SU8_CACHE, SU8_CACHE_N = {}, 0 end
         SU8_CACHE[v] = res
+        SU8_CACHE_N = SU8_CACHE_N + 1
         return res
     end
     local u8 = ctx().u8
@@ -390,10 +555,12 @@ su8 = function(v)
     return (ok and r) or v
 end
 
+local u8_decode
 local function to_cp1251(t)
     local u8 = ctx().u8
     if not u8 or not u8.decode then return t end
-    local ok, r = pcall(u8.decode, u8, t)
+    local f = u8_decode(); 
+    local ok, r = false, nil; if f then ok, r = pcall(f, u8, t) end
     return (ok and type(r) == 'string' and r ~= '') and r or t
 end
 local function to_clip(t)
@@ -410,40 +577,68 @@ local function apply_rp_format(msg)
     if not (s and s.general and s.general.rp_chat == true) or type(string.rupper) ~= 'function' then return msg end
     local u8 = ctx().u8
     local cp = msg
+    local decode_failed = false
     if u8 then
-        local ok, dec = pcall(u8.decode, u8, msg)
-        if ok and type(dec) == 'string' and dec ~= '' then cp = dec else u8 = nil end
+        local f = u8_decode(); 
+        local ok, dec = false, nil; if f then ok, dec = pcall(f, u8, msg) end
+        if ok and type(dec) == 'string' and dec ~= '' then cp = dec else decode_failed = true end
     end
-    cp = cp:sub(1, 1):rupper() .. cp:sub(2)
+    if not decode_failed then
+        cp = cp:sub(1, 1):rupper() .. cp:sub(2)
+    end
     if not cp:match('[.!?]$') then cp = cp .. '.' end
-    return (u8 and su8(cp)) or cp
+    return (u8 and not decode_failed and su8(cp)) or cp
+end
+
+local INPUT_BUF = 4096
+local function ensure_input()
+    if not ffi_ok then return false end
+    if M.input and ffi.sizeof(M.input) >= INPUT_BUF then return true end
+    local im = ctx().imgui
+    if not im then return false end
+        M.input = im.new.char[INPUT_BUF]('')
+    return true
+end
+
+local function input_text()
+	if not ffi_ok or not M.input then return '' end
+	local n = ffi.sizeof(M.input)
+	if n < 1 then return '' end
+	return (ffi.string(M.input, n):match('^[^%z]*') or '')
 end
 
 local function insert_to_input(utf8_text)
-	if not M.input then
+    if not ensure_input() then return end
+    if not M.input then
 		local im = ctx().imgui
 		if not im then return end
 		M.input = im.new.char[4096]('')
 	end
-    local current = ffi.string(M.input, 4096):match("^[^%z]*") or ""
+    local current = input_text()
     local addition = (current ~= '' and not current:match('%s$') and ' ' or '') .. utf8_text .. ' '
     local new_text = utf8_cut(current .. addition, 4000)
-    ffi.fill(M.input, 4096, 0)
+    ffi.fill(M.input, ffi.sizeof(M.input), 0)
     ffi.copy(M.input, new_text)
     M.input_gen = (M.input_gen or 0) + 1
 end
 
+local _u8_decode_fn = nil
+u8_decode = function()
+	if _u8_decode_fn then return _u8_decode_fn end
+	local u8 = ctx().u8
+	if not u8 then return nil end
+	local ok, f = pcall(function() return u8.decode end)
+	if ok and type(f) == 'function' then _u8_decode_fn = f end
+	return _u8_decode_fn
+end
+
 local function decode_json(text)
-    if not text or text == '' then return nil end
-    if type(ctx().decodeJson) == 'function' then
-        local ok, data = pcall(ctx().decodeJson, text)
-        if ok and type(data) == 'table' then return data end
-    end
-    if dkjson_ok and dkjson and type(dkjson.decode) == 'function' then
-        local ok, data = pcall(dkjson.decode, text)
-        if ok and type(data) == 'table' then return data end
-    end
-    return nil
+	if type(text) ~= 'string' or text == '' then return nil end
+	if dkjson_ok and dkjson and type(dkjson.decode) == 'function' then
+		local data = dkjson.decode(text)
+		if type(data) == 'table' then return data end
+	end
+	return nil
 end
 
 local function utf8_deep(value, seen)
@@ -461,20 +656,12 @@ local function utf8_deep(value, seen)
 end
 
 local function encode_json(data, pretty)
-    data = utf8_deep(data)
-    if pretty and dkjson_ok and dkjson and type(dkjson.encode) == 'function' then
-        local ok, text = pcall(dkjson.encode, data, { indent = true })
-        if ok and type(text) == 'string' then return text end
-    end
-    if type(ctx().encodeJson) == 'function' then
-        local ok, text = pcall(ctx().encodeJson, data)
-        if ok and type(text) == 'string' then return text end
-    end
-    if dkjson_ok and dkjson and type(dkjson.encode) == 'function' then
-        local ok, text = pcall(dkjson.encode, data)
-        if ok and type(text) == 'string' then return text end
-    end
-    return ''
+	data = utf8_deep(data)
+	if dkjson_ok and dkjson and type(dkjson.encode) == 'function' then
+		local text = dkjson.encode(data, pretty and { indent = true } or nil)
+		if type(text) == 'string' then return text end
+	end
+	return ''
 end
 
 local NET_CFG_VERSION = 2
@@ -515,7 +702,15 @@ end
 local function backup_dir()
 	local base = tostring(ctx().config_dir or '')
 	if base == '' then return '' end
-	return base .. '/Backup'
+	return base .. '/Backup/Other'
+end
+
+local function file_size(p)
+  local f = io.open(p, 'rb')
+  if not f then return -1 end
+  local n = f:seek('end')
+  f:close()
+  return tonumber(n) or -1
 end
 
 local function copy_file_raw(src, dst)
@@ -538,13 +733,46 @@ local function ensure_backup_dir()
 	return doesDirectoryExist(dir)
 end
 
-local function aux_path(suffix)
-	local dir = backup_dir()
+local function backups_on()
+	local be = ctx().backups_enabled
+	if type(be) ~= 'function' then return false end
+	local ok, res = pcall(be)
+	return ok and res == true
+end
+
+local function aux_in(dir, suffix)
 	if dir == '' then return cfg_file() .. suffix end
 	return dir .. '/' .. cfg_name() .. suffix
 end
 
+local function aux_path(suffix)
+	local dir = backups_on() and backup_dir() or tostring(ctx().config_dir or '')
+	return aux_in(dir, suffix)
+end
+
+local function aux_all(suffix)
+	local primary = aux_path(suffix)
+	local legacy = aux_in(backup_dir(), suffix)
+	if legacy == primary then return { primary } end
+	return { primary, legacy }
+end
+
+local function remove_aux(...)
+	for _, suffix in ipairs({ ... }) do
+		for _, p in ipairs(aux_all(suffix)) do pcall(os.remove, p) end
+	end
+end
+
+local function prune_backup_dirs()
+	if backups_on() then return end
+	local base = tostring(ctx().config_dir or '')
+	if base == '' then return end
+	pcall(removeDirectory, base .. '/Backup/Other')
+	pcall(removeDirectory, base .. '/Backup')
+end
+
 local function relocate_legacy_aux()
+	if not backups_on() then return false end
 	local live, dir = cfg_file(), backup_dir()
 	if dir == '' then return false end
 	local map = {
@@ -630,21 +858,34 @@ local function read_config()
 		local t = f:read('*a') or ''; f:close()
 		return decode_json(t)
 	end
+	local function rd_any(suffix)
+		for _, p in ipairs(aux_all(suffix)) do
+			local t = rd(p)
+			if t then return t end
+		end
+		return nil
+	end
 	local c, from = rd(path), 'main'
-	if not c then c, from = rd(aux_path(AUX_TMP)), 'tmp' end
-	if not c then c, from = rd(aux_path(AUX_GOOD)), 'good' end
-	if not c then c, from = rd(aux_path(AUX_ROLLBACK)), 'rollback' end
+	if not c then c, from = rd_any(AUX_TMP), 'tmp' end
+	if not c then c, from = rd_any(AUX_GOOD), 'good' end
+	if not c then c, from = rd_any(AUX_ROLLBACK), 'rollback' end
 	if not c then
 		if doesFileExist(path) then
-			ensure_backup_dir()
-			pcall(os.remove, aux_path(AUX_CORRUPT))
-			pcall(os.rename, path, aux_path(AUX_CORRUPT))
+			local dst = aux_path(AUX_CORRUPT)
+			local ddir = dst:match('^(.+)[/\\][^/\\]+$')
+			if ddir and not doesDirectoryExist(ddir) then pcall(createDirectory, ddir) end
+			pcall(os.remove, dst)
+			pcall(os.rename, path, dst)
 		end
 		c, from = {}, nil
 	end
-	if from == 'main' then
+	local on = backups_on()
+	if from == 'main' and on then
 		ensure_backup_dir()
 		copy_file_raw(path, aux_path(AUX_GOOD))
+	end
+	if not on then
+		remove_aux(AUX_GOOD, AUX_ROLLBACK)
 	end
 	local file_ver = tonumber(c.cfg_version) or 0
 	local ch = net_merge_defaults(NET_DEFAULTS, c)
@@ -660,6 +901,7 @@ local function read_config()
 		end
 	end
 	M._cfg_need_write = ch or (from ~= nil and from ~= 'main')
+	prune_backup_dirs()
 	return c
 end
 
@@ -667,7 +909,7 @@ function M.config_file() return cfg_file() end
 
 function M.save_config(force)
 	if M.ctx == nil then return false end
-    M.save_room_state()
+	M.save_room_state()
 	local m, i, b, f, o = M.my_avatar()
 	local sig = avatar_sig_of(m, i, b, f, o)
 	if M._avatar_sig ~= nil and M._avatar_sig ~= sig then M._avatar_dirty = true end
@@ -687,30 +929,52 @@ function M.save_config(force)
 	data.chat_nick_color    = M.chat_nick_color or '{FFD700}'
 	data.show_avatars       = M.show_avatars ~= false
 	data.hide_system        = M.hide_system == true
-    data.room_last_ids      = type(M.room_last_ids) == 'table' and M.room_last_ids or {}
+	data.room_last_ids      = type(M.room_last_ids) == 'table' and M.room_last_ids or {}
 	data.cleared_rooms      = type(M.cleared_rooms) == 'table' and M.cleared_rooms or {}
 	data.avatar_mode, data.avatar_icon, data.avatar_outline = m, i, o
 	data.avatar_bg, data.avatar_fg = b, f
 	local text = encode_json(data, true)
 	if text == '' then return false end
-	ensure_backup_dir()
+	local on = backups_on()
 	local tmp = aux_path(AUX_TMP)
-	local fh = io.open(tmp, 'wb'); if not fh then return false end
-	fh:write(text); fh:close()
-	if doesFileExist(path) then
-		pcall(os.remove, aux_path(AUX_ROLLBACK))
-		pcall(os.rename, path, aux_path(AUX_ROLLBACK))
-	end
-	if not os.rename(tmp, path) then
-		pcall(os.rename, aux_path(AUX_ROLLBACK), path)
-		return false
+	local tmp_dir = tmp:match('^(.+)[/\\][^/\\]+$')
+	if tmp_dir and not doesDirectoryExist(tmp_dir) then pcall(createDirectory, tmp_dir) end
+    local fh = io.open(tmp, 'wb')
+    if not fh then return false end
+    local wok = fh:write(text)
+    local cok = fh:close()
+    if not wok or cok == false or file_size(tmp) ~= #text then
+        pcall(os.remove, tmp)
+        prune_backup_dirs()
+        return false
+    end
+    local had_old = doesFileExist(path)
+    local rolled = false
+    if had_old then
+        pcall(os.remove, aux_path(AUX_ROLLBACK))
+        rolled = os.rename(path, aux_path(AUX_ROLLBACK))
+    end
+    local moved = os.rename(tmp, path)
+    if not moved then
+        local ok_copy, copied = pcall(copy_file_raw, tmp, path)
+        if ok_copy and copied and file_size(path) == #text then
+        moved = true
+        pcall(os.remove, tmp)
+        end
+    end
+    if not moved then
+        if rolled then pcall(os.rename, aux_path(AUX_ROLLBACK), path) end
+        return false
+    end
+	if not on then
+		if rolled then pcall(os.remove, aux_path(AUX_ROLLBACK)) end
+		pcall(os.remove, aux_path(AUX_GOOD))
 	end
 	M._cfg_last_write = now
 	M._cfg_need_write = false
-	local bf, be = ctx().backup_file_for, ctx().backups_enabled
-	if type(bf) == 'function' and type(be) == 'function' then
-		local ok, enabled = pcall(be)
-		if ok and enabled then
+	if on then
+		local bf = ctx().backup_file_for
+		if type(bf) == 'function' then
 			pcall(function()
 				local dst = bf(path)
 				if type(dst) ~= 'string' or dst == '' then return end
@@ -722,6 +986,8 @@ function M.save_config(force)
 				end
 			end)
 		end
+	else
+		prune_backup_dirs()
 	end
 	return true
 end
@@ -764,12 +1030,12 @@ end
 local function current_server_name()
     local f = ctx().get_server_name or _G.server_name_safe
     if type(f) == 'function' then
-        local ok, n = pcall(f)
-        if ok and type(n) == 'string' then return n end
+        local n = f()
+        if type(n) == 'string' then return n end
     end
     if type(_G.sampGetCurrentServerName) == 'function' then
-        local ok, n = pcall(_G.sampGetCurrentServerName)
-        if ok and type(n) == 'string' then return n end
+        local n = _G.sampGetCurrentServerName()
+        if type(n) == 'string' then return n end
     end
     return ''
 end
@@ -780,11 +1046,21 @@ local function detect_server()
         return '0'
     end
     if isSampAvailable() then
-        local ok, value = pcall(function() return getServerNumber() end)
-        if ok and type(value) == 'string' and value ~= '' and value ~= '00' then return value end
+        local value = (type(getServerNumber) == 'function') and getServerNumber() or nil
+        if type(value) == 'string' and value ~= '' and value ~= '00' then return value end
     end
     local srv = tonumber(M.server) or 1
     return srv < 10 and string.format('0%d', srv) or tostring(srv)
+end
+
+local _detect_raw = detect_server
+local _srv_val, _srv_at = nil, 0
+detect_server = function()
+	local t = os.clock()
+	if _srv_val == nil or t - _srv_at > 1 then
+		_srv_val, _srv_at = _detect_raw(), t
+	end
+	return _srv_val
 end
 
 function M.get_home_server()
@@ -841,21 +1117,24 @@ local function server_tag_for(nick, srv_override)
 end
 
 function M.get_nick()
-	local now = os.clock()
-	if M._nick_cache ~= nil and (now - (M._nick_cache_at or 0)) < 0.25 then
-		return M._nick_cache
-	end
-	local result = M.nick
-	if isSampAvailable() and sampIsLocalPlayerSpawned() then
-		local ok, nick = pcall(function()
-			local id = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
-			if id and id >= 0 then return sampGetPlayerNickname(id) or '' end
-			return ''
-		end)
-		if ok and type(nick) == 'string' and nick ~= '' then result = nick end
-	end
-	M._nick_cache, M._nick_cache_at = result, now
-	return result
+    local use_game = type(getGameTimer) == 'function'
+    local now = use_game and (getGameTimer() / 1000) or os.time()
+    if M._nick_cache ~= nil and M._nick_base == use_game and (now - (M._nick_cache_at or 0)) < 0.25 then
+        return M._nick_cache
+    end
+    local result = M.nick
+    if isSampAvailable() then
+        local ok_spawn, spawned = pcall(sampIsLocalPlayerSpawned)
+        if ok_spawn and spawned then
+            local ok_call, res, id = pcall(sampGetPlayerIdByCharHandle, PLAYER_PED)
+            if ok_call and res and type(id) == 'number' and id >= 0 then
+                local ok_nick, nick = pcall(sampGetPlayerNickname, id)
+                if ok_nick and type(nick) == 'string' and nick ~= '' then result = nick end
+            end
+        end
+    end
+    M._nick_cache, M._nick_cache_at, M._nick_base = result, now, use_game
+    return result
 end
 
 local MENTION_MAX_CHARS = 256
@@ -944,75 +1223,84 @@ local function mention_kind(text)
 end
 M.mention_kind = mention_kind
 
-local function sync_http(method, path, body, extra_headers, auto_session)
-    local result = nil
-    local done = false
-    local headers = { ['Content-Type'] = 'application/json' }
-    if type(extra_headers) == 'table' then for k, v in pairs(extra_headers) do headers[k] = v end end
-	if auto_session and M.session ~= '' then
-        local p = tostring(path)
-        if not (p:find('/heartbeat', 1, true) or p:find('/news/', 1, true)) then
-            headers['X-Session'] = M.session
-        end
-    end
-    local args = { timeout = 8, headers = headers }
-    if body ~= nil then args.data = encode_json(body) end
-    
-    local ok_call = pcall(ctx().asyncHttpRequest, method, M.base_url .. path, args, function(response)
-        result = { type = 'ok', response = response }
-        done = true
-    end, function(err)
-        result = { type = 'err', err = err }
-        done = true
-    end)
-    
-    if not ok_call then
-        return { type = 'err', err = 'pcall_failed' }
-    end
-    
-    local timeout = os.time() + 12
-    while not done and M.running and os.time() < timeout do
-        wait(0)
-    end
-    
-    if not done then
-        return { type = 'err', err = 'timeout' }
-    end
-    
-    if result.type == 'ok' then
-        local data = decode_json(result.response and result.response.text or '')
-        result.data = data
-    end
-    return result
+local http_busy, http_busy_at = false, 0
+local http_pending = {}
+local function http_drain()
+	if http_busy then
+		if http_busy_at > 0 and os.time() - http_busy_at > 35 then http_busy = false
+		else return end
+	end
+	local job = table.remove(http_pending, 1)
+	if not job then return end
+	http(job[1], job[2], job[3], job[4], job[5], job[6], job[7])
 end
 
 http = function(method, path, body, on_ok, on_error, extra_headers, priority)
-	if not M.enabled or M.base_url == '' then 
-        if type(on_error) == 'function' then pcall(on_error, 'disabled') end
-        return false 
-    end
-	if #M.network_tasks >= 64 then
-        local removed = false
-		for i = #M.network_tasks, 1, -1 do
-			if not M.network_tasks[i].priority then 
-                table.remove(M.network_tasks, i)
-                removed = true
-                break
-            end
-		end
-        if not removed then
-            if type(on_error) == 'function' then pcall(on_error, 'queue_full') end
-            return false
-        end
+	if not M._on_net_thread then
+		return M.queue_task(0, function()
+			http(method, path, body, on_ok, on_error, extra_headers, priority)
+		end)
 	end
-	table.insert(M.network_tasks, {
-		method = method, path = path, body = body,
-		on_ok = on_ok, on_error = on_error,
-		headers = extra_headers,
-		auto_session = true,
-		priority = priority == true,
-	})
-	return true
+	if not M.enabled or M.base_url == '' then
+		if type(on_error) == 'function' then pcall(on_error, 'disabled') end
+		return false
+	end
+	if http_busy then
+		if #http_pending >= 16 then
+			if type(on_error) == 'function' then on_error('busy') end
+			return false
+		end
+		table.insert(http_pending, { method, path, body, on_ok, on_error, extra_headers, priority })
+		return true
+	end
+	http_busy, http_busy_at = true, os.time()
+	local headers = { ['Content-Type'] = 'application/json' }
+	if type(extra_headers) == 'table' then
+		for k, v in pairs(extra_headers) do headers[k] = v end
+	end
+	if M.session ~= '' then
+		local p = tostring(path)
+		if not (p:find('/heartbeat', 1, true) or p:find('/news/', 1, true)) then
+			headers['X-Session'] = M.session
+		end
+	end
+	local args = { timeout = 8, headers = headers }
+	if body ~= nil then args.data = encode_json(body) end
+    local req = ctx().asyncHttpRequest
+    if type(req) ~= 'function' then
+        http_busy = false
+        if type(on_error) == 'function' then pcall(on_error, 'no_http') end
+        return false
+    end
+    local ok_call = pcall(req, method, M.base_url .. path, args, function(response)
+        http_busy = false
+        local data = decode_json(response and response.text or '')
+		local is_rate = type(data) == 'table' and (data.error == 'rate_limit' or data.error == 'rate_limit_global')
+		if not is_rate then
+			M.backoff_sec = 30
+			M.backoff_until = 0
+		end
+        if type(on_ok) == 'function' then pcall(on_ok, data, response) end
+    end, function(err)
+        http_busy = false
+        if type(on_error) == 'function' then pcall(on_error, err) end
+    end)
+    if not ok_call then
+        http_busy = false
+        if type(on_error) == 'function' then pcall(on_error, 'pcall_failed') end
+        return false
+    end
+    return true
+end
+
+local _tz_offset, _tz_at = nil, 0
+local function tz_offset()
+	local now = os.time()
+	if _tz_offset == nil or (now - _tz_at) > 60 then
+		_tz_offset = now - os.time(os.date('!*t', now))
+		_tz_at = now
+	end
+	return _tz_offset
 end
 
 local function parse_iso_time(value)
@@ -1020,17 +1308,25 @@ local function parse_iso_time(value)
     if not year then year, month, day, hour, minute, second = tostring(value or ''):match('(%d%d%d%d)%-(%d%d)%-(%d%d) (%d%d):(%d%d):(%d%d)') end
     if not year then return 0 end
     local stamp = os.time({ year = tonumber(year), month = tonumber(month), day = tonumber(day), hour = tonumber(hour), min = tonumber(minute), sec = tonumber(second) })
-    local offset = os.time() - os.time(os.date("!*t"))
-    return stamp + offset
+    local result = math.floor((tonumber(stamp) or 0) + tz_offset())
+    if result <= 0 or result > 4102444800 then return 0 end
+    return result
 end
 
 function M.format_remaining(seconds)
-    local value = math.max(0, math.floor(tonumber(seconds) or 0))
-    local str
+	local value = math.max(0, math.floor(tonumber(seconds) or 0))
+	M._fmt_cache = M._fmt_cache or {}
+	local cached = M._fmt_cache[value]
+	if cached then return cached end
+	local str
     if value >= 86400 then str = math.floor(value / 86400) .. ' д ' .. math.floor((value % 86400) / 3600) .. ' ч'
     elseif value >= 3600 then str = math.floor(value / 3600) .. ' ч ' .. math.floor((value % 3600) / 60) .. ' мин'
-    else str = math.floor(value / 60) .. ' мин ' .. (value % 60) .. ' сек' end
-    return tostring(ctx().u8 and ctx().u8(str) or str)
+	else str = math.floor(value / 60) .. ' мин ' .. (value % 60) .. ' сек' end
+	local out = tostring(ctx().u8 and ctx().u8(str) or str)
+	if M._fmt_cache_n and M._fmt_cache_n > 4096 then M._fmt_cache = {}; M._fmt_cache_n = 0 end
+	M._fmt_cache[value] = out
+	M._fmt_cache_n = (M._fmt_cache_n or 0) + 1
+	return out
 end
 
 function M.fetch_users(priority)
@@ -1081,9 +1377,29 @@ function M.fetch_users(priority)
             end
         end
         M._users_rev = (M._users_rev or 0) + 1
-        if not M._fetch_users_silent then M.show_users = true end
     end, function(err) M.last_error = tostring(err or '') end, M.session_headers(), priority == true)
 end
+
+function M.generate_ad(text, callback)
+    local value = M.to_utf8(tostring(text or ''))
+    if value == '' then return false end
+    if not M.enabled or M.base_url == '' then
+        if type(callback) == 'function' then pcall(callback, nil, 'disabled') end
+        return false
+    end
+    http('POST', '/ai/ad', { text = value, mode = 'button', hwid = M.hwid }, function(data)
+        if type(callback) ~= 'function' then return end
+        if type(data) == 'table' and data.ok and type(data.text) == 'string' and data.text ~= '' then
+            pcall(callback, data.text, nil)
+        else
+            pcall(callback, nil, ru_net_error(type(data) == 'table' and data.error or 'bad_response'))
+        end
+    end, function(err)
+        if type(callback) == 'function' then pcall(callback, nil, ru_net_error(err or 'network')) end
+    end, nil, true)
+    return true
+end
+
 
 function M.fetch_crowns(priority)
     if not M.enabled then return end
@@ -1164,7 +1480,18 @@ function M.add_system(data)
     end
     local raw_text = tostring(data.text or '')
     local text_utf8 = M.to_utf8(raw_text)
-    table.insert(M.system_messages, { id = id, text = one_line(ru_system_text(text_utf8)), admin = admin, target = target, timestamp = ts })
+    table.insert(M.system_messages, { id = id, text = one_line(ru_event_text(text_utf8)), admin = admin, target = target, timestamp = ts })
+    local important = (data.banned == true or tonumber(data.banned) == 1) or (data.mute_until ~= nil)
+    if notif_on('messenger') then
+        notify_push({
+            kind = 'system',
+            tone = data.tone or (important and 'admin' or 'info'),
+            admin_nick = (data.tone == 'admin' or important) and admin or nil,
+            key = 's|' .. tostring(id), nick = admin,
+            title = M.to_utf8('Системное событие'),
+            text = ru_event_text(text_utf8),
+            until_ts = os.time() + (important and 12 or 6) })
+    end
     if id > M.last_system_id then M.last_system_id = id end
     while #M.system_messages > 100 do table.remove(M.system_messages, 1) end
 end
@@ -1200,7 +1527,9 @@ function M.news_likes(key, callback, _retry)
                 M._pending_heartbeat = true
                 M.heartbeat(function() M._pending_heartbeat = false end)
             end
-            table.insert(M.network_tasks, { due_at = os.time() + 3, action = function() M.news_likes(key, callback, true) end })
+            if not M.queue_task(3, function() M.news_likes(key, callback, true) end) then
+                M.last_error = 'Очередь повторов новостей заполнена'
+            end
             return
         end
         if type(callback) == 'function' then pcall(callback, normalize_news_response(data)) end
@@ -1221,7 +1550,9 @@ function M.vote_news(key, vote, callback, _retry)
                 M._pending_heartbeat = true
                 M.heartbeat(function() M._pending_heartbeat = false end)
             end
-            table.insert(M.network_tasks, { due_at = os.time() + 3, action = function() M.vote_news(key, vote, callback, true) end })
+            if not M.queue_task(3, function() M.vote_news(key, vote, callback, true) end) then
+                M.last_error = 'Очередь повторов голосов заполнена'
+            end
             return
         end
         if type(callback) == 'function' then pcall(callback, normalize_news_response(data)) end
@@ -1302,7 +1633,7 @@ function M.heartbeat(callback)
         avatar_outline = av_o,
         server = M.get_home_server(),
         home = M.get_home_server(),
-        version = ctx().version or '1.8.0',
+        version = ctx().version or '2.0.0',
         lib_version = M.version,
         use_days = use_days,
         first_use_day = first_use_day,
@@ -1332,7 +1663,7 @@ function M.heartbeat(callback)
         end
         M.online = data and data.ok == true or false
         if M.online then
-            M.session = tostring(data.session or M.session)
+            M._last_hb_err = nil; M.session = tostring(data.session or M.session)
             if M.pending_initial_sync and M.chat_open then
                 M.pending_initial_sync = false
                 M.poll(true)
@@ -1355,22 +1686,32 @@ function M.heartbeat(callback)
     end, nil, heartbeat_priority)
 end
 
+function M.queue_task(delay_sec, action)
+    if type(action) ~= 'function' then return false, 'bad_action' end
+    if #M.network_tasks >= 32 then return false, 'queue_full' end
+    table.insert(M.network_tasks, {
+        due_at = os.time() + (tonumber(delay_sec) or 0),
+        action = action,
+    })
+    return true
+end
+
 function M.handle_unauthorized(retry_fn)
-    M.session = ''
-    if not M._pending_heartbeat then
-        M._pending_heartbeat = true
-        M.heartbeat(function(ok)
-            M._pending_heartbeat = false
-            if ok and type(retry_fn) == 'function' then retry_fn() end
-        end)
-    else
-        table.insert(M.network_tasks, { 
-            due_at = os.time() + 2, 
-            action = function()
-                if M.session ~= '' and type(retry_fn) == 'function' then retry_fn() end
-            end 
-        })
-    end
+	M.session = ''
+	if not M._pending_heartbeat then
+		M._pending_heartbeat = true
+		M.heartbeat(function(ok)
+			M._pending_heartbeat = false
+			if ok and type(retry_fn) == 'function' then pcall(retry_fn) end
+		end)
+	else
+		local ok_q, q_err = M.queue_task(2, function()
+			if M.session ~= '' and type(retry_fn) == 'function' then pcall(retry_fn) end
+		end)
+		if not ok_q then
+			M.last_error = 'Очередь повторов: ' .. tostring(q_err or '?')
+		end
+	end
 end
 
 function M.session_headers()
@@ -1395,8 +1736,8 @@ end
 local function add_message(message)
     if M.my_banned or type(message) ~= 'table' then return end
     local id = tonumber(message.id) or 0
-    if id > 0 and not message._force then
-        if id <= M.last_id then return end
+    if id > 0 then
+        if not message._force and id <= M.last_id then return end
         for _, m in ipairs(M.messages) do
             if m.id == id then return end
         end
@@ -1407,32 +1748,34 @@ local function add_message(message)
     local my_nick = M.get_nick()
     local notifications = (ctx().settings and ctx().settings.notifications) or {}
     local my_mode = M.fraction_mode()
-    item.text = M.expand_mentions(item.text)
     local kind = mention_kind(item.text)
+    item.text = M.expand_mentions(item.text)
     local mention_type = kind or 'user'
     local is_mentioned = (kind ~= nil) and (item.sender ~= my_nick)
     item.mention_type = mention_type
     item.is_mentioned = is_mentioned
     local ts_epoch = parse_iso_time(item.timestamp)
     local age = os.time() - ts_epoch
-    local fresh = (ts_epoch == 0) or (age >= 0 and age <= 60)
+    local max_age = M.chat_open and 60 or math.max(
+        150,
+        (tonumber(M.BACKGROUND_SYNC_INTERVAL) or 60) * 2 + 30,
+        (tonumber(M.backoff_sec) or 30) + 60)
+    local in_session = (ts_epoch == 0) or (ts_epoch >= (M.session_started_at or 0) - 5)
+    local fresh = in_session and ((ts_epoch == 0) or (age >= -120 and age <= max_age))
     local general = (ctx().settings or {}).general or {}
-    if general.ping ~= false and notifications.messenger_mention ~= false and is_mentioned and fresh then
+    if notifications.messenger_mention ~= false and is_mentioned and fresh and id > 0 then
         local MOD = ctx().module or {}
         MOD.PingNotify = MOD.PingNotify or {}
-        local short_utf8 = item.text:gsub('{%x%x%x%x%x%x}', ''):sub(1, 90)
-        local key = 'ping|' .. item.sender .. '|' .. short_utf8
+        local short_utf8 = utf8_cut(item.text:gsub('{%x%x%x%x%x%x}', ''), 90)
+        local key = 'ping|msgr|' .. item.sender .. '|' .. short_utf8
         if not MOD.PingNotify[key] then
             MOD.PingNotify[key] = os.time()
-            if type(ctx().play_sound) == 'function' then pcall(ctx().play_sound) end
+            if not M.chat_open then
+                notify_push({ kind = 'mention', key = 'm|' .. tostring(id), nick = item.sender, text = item.text, msg = item, until_ts = os.time() + 8 })
+            end
             local prefix_text = (mention_type == 'mode') and ('[' .. my_mode .. '] ') or ''
-            local line_cp = prefix_text .. 'Вас упомянул ' .. item.sender .. ': ' .. to_cp1251(short_utf8)
-            if type(ctx().notify) == 'function' then
-                pcall(ctx().notify, 'messenger', '[' .. tostring(ctx().chat_prefix or 'Arizona Helper') .. '] {ffffff}' .. line_cp, ctx().message_color or 40703)
-            end
-            if type(sampAddChatMessage) == 'function' then
-                pcall(sampAddChatMessage, '[' .. tostring(ctx().chat_prefix or 'Arizona Helper') .. ' | Messenger] {ffffff}' .. line_cp, ctx().message_color or 40703)
-            end
+            M.print(M.to_utf8(prefix_text .. 'Вас упомянул ') .. M.to_utf8(item.sender) .. ': ' .. short_utf8)
+            if general.ping ~= false and type(ctx().play_sound) == 'function' then pcall(ctx().play_sound) end
         end
         local now = os.time()
         for k, v in pairs(MOD.PingNotify) do
@@ -1461,6 +1804,7 @@ function M.remove_message(id)
             break
         end
     end
+    if M.msg_reactions then M.msg_reactions[target] = nil end
 end
 
 function M.ingest(list)
@@ -1488,8 +1832,8 @@ function M.poll(force)
     M.polling = true
     local view_server = tonumber(M.get_server()) or 1
     M._poll_queued = http('GET', '/sync?server=' .. tostring(view_server)
-        .. '&after_id=' .. tostring(M.last_id)
-        .. '&system_after=' .. tostring(M.last_system_id), nil, function(data)
+    .. '&after_id=' .. tostring(M.last_id)
+    .. '&system_after=' .. tostring(M.last_system_id), nil, function(data)
         M.polling = false
         if type(data) == 'table' and data.error == 'rate_limit' then M.rate_backoff() return end
         if type(data) == 'table' and data.error == 'unauthorized' then
@@ -1503,7 +1847,16 @@ function M.poll(force)
             end
             return
         end
-        if type(data) ~= 'table' then return end
+        if type(data) ~= 'table' then
+            M.last_error = 'bad_response'
+            notice(su8('Синхронизация: некорректный ответ сервера'), 'err')
+            return
+        end
+        if data.error then
+            M.last_error = tostring(data.error)
+            notice(su8('Синхронизация: ') .. M.to_utf8(ru_system_text(data.error)), 'err')
+            return
+        end
         M.online = true
 
 		local room_key = tostring(view_server)
@@ -1519,10 +1872,32 @@ function M.poll(force)
             M.auto_scroll = true
 			M.cleared_rooms[room_key] = server_cleared
 			add_system_local('История чата очищена администратором', server_cleared)
+			if M.system_messages[#M.system_messages] then M.system_messages[#M.system_messages].cleared = true end
 			M.save_config(true)
         end
 
-        M.ingest(data.messages)
+        if M._hist_paging then
+            for _, m in ipairs(data.messages or {}) do m._force = true end
+                M.ingest(data.messages)
+            elseif (tonumber(M.last_id) or 0) <= 0 then
+                M.last_id = tonumber(data.max_id) or 0
+            else
+                M.ingest(data.messages)
+        end
+        local del = data.deleted
+        if type(del) == 'table' and #del > 0 then
+            local dset = {}
+            for _, id in ipairs(del) do dset[tonumber(id) or 0] = true end
+            local dtext = M.to_utf8('Сообщение удалено')
+            for _, m in ipairs(M.messages) do
+                if dset[m.id] and not m.deleted then
+                    m.text = dtext
+                    m.deleted = true
+                    m.sender = ''
+                    if M.msg_reactions then M.msg_reactions[m.id] = nil end
+                end
+            end
+        end
         M.apply_reactions(data.reactions)
         for _, event in ipairs(data.events or {}) do M.add_system(event) end
 
@@ -1540,13 +1915,13 @@ function M.poll(force)
             end
         end
         M.save_room_state()
+        M.save_config()
     end, function(err)
         M.polling = false
         M.last_error = tostring(err or '')
     end, M.session_headers(), force)
     if not M._poll_queued then M.polling = false end
 end
-
 
 function M.rate_backoff()
     local now = os.time()
@@ -1555,228 +1930,304 @@ function M.rate_backoff()
     M.last_poll = now + M.backoff_sec
 end
 
-
 local function restore_input(text)
-    if not M.input then return end
-    local cur = ffi.string(M.input, 4096):match("^[^%z]*") or ""
-    if cur ~= '' then return end
-    ffi.fill(M.input, 4096, 0)
-    ffi.copy(M.input, utf8_cut(text, 4000))
+    if not M.input or not ffi_ok then return end
+    text = tostring(text or '')
+    if text == '' then return end
+    local cur = input_text()
+    if cur == text then return end
+    local merged = (cur == '') and text or (text .. '\n' .. cur)
+    merged = utf8_cut(merged, 4000)
+    ffi.fill(M.input, ffi.sizeof(M.input), 0)
+    ffi.copy(M.input, merged)
     M.input_gen = (M.input_gen or 0) + 1
 end
 
 function M.send(text)
+    if M._send_inflight then
+        notice('Предыдущее сообщение ещё отправляется', 'warn')
+        return false
+    end
     local raw_in = trim(text)
-    local expanded = M.expand_mentions(raw_in, MENTION_MAX_CHARS)
-    local message = apply_rp_format(expanded)
-    if message == '' then return false end
-    local chars = utf16_len(message)
-    if chars > MENTION_MAX_CHARS then
-        notice(string.format('Сообщение слишком длинное: %d/%d символов. Сократите текст.', chars, MENTION_MAX_CHARS), 'err')
-        return false
-    end
-    local nick = M.get_nick()
-    if nick == '' then return false end
-    
+	local expanded = M.expand_mentions(raw_in, MENTION_MAX_CHARS)
+	local message = apply_rp_format(expanded)
+	if message == '' then return false end
+	local chars = utf16_len(message)
+	if chars > MENTION_MAX_CHARS then
+		notice(string.format('Сообщение слишком длинное: %d/%d символов. Сократите текст.', chars, MENTION_MAX_CHARS), 'err')
+		return false
+	end
+	local nick = M.get_nick()
+	if nick == '' then return false end
     if M.my_ban_until > os.time() then
-        notice('У вас блокировка чата: осталось ' .. math.ceil((M.my_ban_until - os.time()) / 60) .. ' мин', 'err')
+        if M.my_ban_until >= 9999999999 then
+            notice('У вас постоянная блокировка чата.', 'err')
+        else
+            notice('У вас блокировка чата: осталось ' .. math.ceil((M.my_ban_until - os.time()) / 60) .. ' мин', 'err')
+        end
         return false
-    elseif M.my_mute_until > os.time() then
-        notice('У вас мут: осталось ' .. math.ceil((M.my_mute_until - os.time()) / 60) .. ' мин', 'err')
-        return false
-    end
+	end
 	if M.my_banned then
 		notice('Вы заблокированы в чате.', 'err')
 		return false
 	end
-    if not M.enabled then M.print('Мессенджер отключен (сбор данных выключен в настройках).'); return false end
-
-    local flood_left = M.SEND_COOLDOWN - (os.time() - (M.last_send_at or 0))
-    if flood_left > 0 then
-        notice('Защита от флуда: следующее сообщение через ' .. flood_left .. ' сек.')
+    if M.my_mute_until > os.time() then
+    notice('У вас мут: осталось ' .. math.ceil((M.my_mute_until - os.time()) / 60) .. ' мин', 'err')
+    return false
+    end
+	if not M.enabled then M.print('Мессенджер отключен (сбор данных выключен в настройках).'); return false end
+    local backoff_left = (M.backoff_until or 0) - os.time()
+    if backoff_left > 0 then
+        notify_cd('cd_rate', M.backoff_until, M.to_utf8('КД сервера'))
         return false
     end
-
-    local has_group_mention = false
-    local my_admin = M.is_admin()
-    local is_cross_server = M.is_cross()
-
-    if not my_admin and not is_cross_server then
-        for _, mode in ipairs(MENTION_MODES) do
+    local cd_steps = M.SEND_CD_STEPS or { M.SEND_COOLDOWN }
+    local cd_lvl = math.max(1, math.min(#cd_steps, M._send_cd_level or 1))
+    local cd_idle = os.time() - (M.last_send_at or 0)
+    if cd_idle > cd_steps[cd_lvl] then
+        local drops = math.floor((cd_idle - cd_steps[cd_lvl]) / (M.SEND_CD_DECAY or 20))
+        if drops > 0 then cd_lvl = math.max(1, cd_lvl - drops) end
+    end
+    local cd_need = cd_steps[cd_lvl]
+    if cd_idle < cd_need then
+        notify_cd('cd_send', (M.last_send_at or 0) + cd_need, M.to_utf8('КД отправки'))
+        return false
+    end
+    local prev_send_at, prev_group_at = M.last_send_at or 0, M.last_group_mention_at or 0
+    local group_stamp = false
+	local has_group_mention = false
+	local my_admin = M.is_admin()
+	local is_cross_server = M.is_cross()
+	if not my_admin and not is_cross_server then
+		for _, mode in ipairs(MENTION_MODES) do
 			if (' ' .. message):find('[^%w_]@' .. mode .. '%f[^%w_]') then
-                has_group_mention = true
-                break
-            end
-        end
-        if has_group_mention then
-            local elapsed = os.time() - (M.last_group_mention_at or 0)
+				has_group_mention = true
+				break
+			end
+		end
+		if has_group_mention then
+			local elapsed = os.time() - (M.last_group_mention_at or 0)
             if elapsed < M.MENTION_COOLDOWN then
-                local remaining = M.MENTION_COOLDOWN - elapsed
-                local mins = math.floor(remaining / 60)
-                local secs = remaining % 60
-                notice(string.format('Групповое упоминание: подождите %d:%02d', mins, secs))
+                notify_cd('cd_mention', (M.last_group_mention_at or 0) + M.MENTION_COOLDOWN, M.to_utf8('КД упоминаний'))
                 return false
             end
             M.last_group_mention_at = os.time()
-        end
-    elseif not my_admin and is_cross_server then
-        for _, mode in ipairs(MENTION_MODES) do
+            group_stamp = true
+		end
+	elseif not my_admin and is_cross_server then
+		for _, mode in ipairs(MENTION_MODES) do
 			if (' ' .. message):find('[^%w_]@' .. mode .. '%f[^%w_]') then
-                notice('Групповые упоминания запрещены в межпроектном чате', 'err')
-                return false
-            end
-        end
-    end
+				notice('Групповые упоминания запрещены в межпроектном чате', 'err')
+				return false
+			end
+		end
+	end
     M.last_send_at = os.time()
+    M._send_cd_level = math.min(#cd_steps, cd_lvl + 1)
+    M._send_inflight = true
+    local function send_done()
+        M._send_inflight = false
+    end
+    local function send_failed()
+        M._send_inflight = false
+        M._send_cd_level = cd_lvl
+        M.last_send_at = os.time() - cd_need + 2
+        if group_stamp then M.last_group_mention_at = prev_group_at end
+    end
+	local function queue_retry(delay, fn)
+        local ok_q, q_err = M.queue_task(delay, fn)
+        if not ok_q then
+            send_failed()
+            restore_input(raw_in)
+            if q_err == 'queue_full' then
+            notice('Слишком много отложенных запросов, попробуйте позже', 'warn')
+            else
+            notice('Не удалось запланировать повторную отправку', 'err')
+            end
+            return false
+        end
+        return true
+    end
+
     local function attempt(n)
         http('POST', '/messages', { nick = nick, hwid = M.hwid, server = M.get_server(), home = M.get_home_server(), device = IS_MOBILE and 'MOBILE' or 'PC', text = message }, function(data)
             if type(data) == 'table' and type(data.message) == 'table' then
-                M.online = true
-                data.message._force = true
-                add_message(data.message)
+            M.online = true
+            send_done()
+            data.message._force = true
+            add_message(data.message)
             elseif type(data) == 'table' and data.error == 'unauthorized' and n < 2 then
-                notice('Сессия устарела, обновляю...', 'warn')
-                M.session = ''
-                if not M._pending_heartbeat then
-                    M._pending_heartbeat = true
-                    M.heartbeat(function(ok)
-                        M._pending_heartbeat = false
-                        if ok then
-                            attempt(n + 1)
-                        else
-                            restore_input(raw_in)
-                        end
-                    end)
+            notice('Сессия устарела, обновляю...', 'warn')
+            M.session = ''
+            if not M._pending_heartbeat then
+                M._pending_heartbeat = true
+                M.heartbeat(function(ok)
+                M._pending_heartbeat = false
+                if ok then
+                    attempt(n + 1)
                 else
-                    table.insert(M.network_tasks, { due_at = os.time() + 2, action = function()
-                        if M.session ~= '' then
-                            attempt(n + 1)
-                        else
-                            restore_input(raw_in)
-                        end
-                    end })
+                    send_failed()
+                    restore_input(raw_in)
                 end
+                end)
+            else
+                queue_retry(2, function()
+                if M.session ~= '' then
+                    attempt(n + 1)
+                else
+                    send_failed()
+                    restore_input(raw_in)
+                end
+                end)
+            end
             elseif type(data) == 'table' and (data.error == 'storage_unavailable' or data.error == 'database_unavailable') and n < 3 then
-                table.insert(M.network_tasks, { due_at = os.time() + 3, action = function() attempt(n + 1) end })
+            queue_retry(3, function() attempt(n + 1) end)
             elseif type(data) == 'table' and (data.error == 'rate_limit' or data.error == 'rate_limit_global' or data.error == 'too_many_messages' or data.error == 'flood' or data.error == 'too_fast') and n < 3 then
-                M.rate_backoff()
-                local is_global = (data.error == 'rate_limit' or data.error == 'rate_limit_global')
-                local delay = is_global and math.max(5, M.backoff_sec or 30) or 3
-                table.insert(M.network_tasks, { due_at = os.time() + delay, action = function() attempt(n + 1) end })
+            M.rate_backoff()
+            notify_cd('cd_rate', M.backoff_until, M.to_utf8('КД сервера'))
+            local is_global = (data.error == 'rate_limit' or data.error == 'rate_limit_global')
+            local delay = is_global and math.max(5, M.backoff_sec or 30) or 3
+            queue_retry(delay, function() attempt(n + 1) end)
             elseif type(data) == 'table' and data.error then
-                local err_msg = SERVER_ERRORS[tostring(data.error)]
-                if err_msg then err_msg = su8(err_msg) else err_msg = ru_system_text(data.error) end
-                notice(su8('Сервер отклонил сообщение: ') .. M.to_utf8(err_msg), 'err')
-                restore_input(raw_in)
+            local err_msg = SERVER_ERRORS[tostring(data.error)]
+            if err_msg then err_msg = su8(err_msg) else err_msg = ru_system_text(data.error) end
+            notice(su8('Сервер отклонил сообщение: ') .. M.to_utf8(err_msg), 'err')
+            send_failed()
+            restore_input(raw_in)
+            else
+            send_failed()
+            notice('Сервер вернул некорректный ответ', 'err')
+            restore_input(raw_in)
             end
         end, function(err)
             M.last_error = tostring(err or '')
-            notice('Не удалось отправить сообщение: ' .. tostring(err or 'сеть'), 'err')
+            send_failed()
+            notice('Не удалось отправить сообщение: ' .. ru_net_error(err or 'network'), 'err')
             restore_input(raw_in)
         end, M.session_headers(), true)
+        end
+        attempt(1)
+        return true
     end
-    attempt(1)
-    return true
-end
 
 function M.start_network_thread()
-    if M.network_thread_started then return end
-    M.network_thread_started = true
-    lua_thread.create(function()
-        while M.running do
+	if M.network_thread_started then return end
+	M.network_thread_started = true
+	M._net_gen = (M._net_gen or 0) + 1
+	local gen = M._net_gen
+	lua_thread.create(function()
+        while M.running and M._net_gen == gen do
+            M._on_net_thread = true
+            http_drain()
+            M._on_net_thread = false
             local now = os.time()
-            local idx = nil
-            for i, t in ipairs(M.network_tasks) do
-                if (t.due_at or 0) <= now then
-                    if t.priority then idx = i; break end
-                    if not idx then idx = i end
-                end
-            end
+			local idx = nil
+			for i, t in ipairs(M.network_tasks) do
+				if t.action and (t.due_at or 0) <= now then
+					if not idx then idx = i end
+				end
+			end
             if idx then
                 local task = table.remove(M.network_tasks, idx)
-                if type(task.action) == 'function' then
-                    pcall(task.action)
-                else
-                    local result = sync_http(task.method, task.path, task.body, task.headers, task.auto_session)
-                    if result.type == 'ok' then
-                        local resp = result.data
-                        local is_rate = type(resp) == 'table' and (
-                            resp.error == 'rate_limit' or resp.error == 'rate_limit_global')
-                        if not is_rate then
-                            M.backoff_sec = 30
-                            M.backoff_until = 0
-                        end
-                        if type(task.on_ok) == 'function' then pcall(task.on_ok, resp, result.response) end
-                    else
-                        if type(task.on_error) == 'function' then pcall(task.on_error, result.err) end
-                    end
+                if task and type(task.action) == 'function' then 
+                    M._on_net_thread = true
+                    task.action()
+                    M._on_net_thread = false 
                 end
             else
                 wait(50)
             end
-        end
-    end)
+		end
+		if M._net_gen == gen then M.network_thread_started = false end
+	end)
 end
 
 function M.start_loop()
-    if M.loop_started then return end
-    M.loop_started = true
-    M.start_network_thread()
+	if M.loop_started then return end
+	M.loop_started = true
+	M._loop_gen = (M._loop_gen or 0) + 1
+	local gen = M._loop_gen
+	M.start_network_thread()
+	lua_thread.create(function()
+		local last_heartbeat = os.time()
+		local last_sync = os.time()
+		local last_save = 0
+		local last_users = 0
+		local last_crowns = 0
+		while M.running and M._loop_gen == gen do
+			wait(1000)
+			local now = os.time()
+			if M._avatar_dirty and not M._pending_heartbeat and now - (M.last_avatar_heartbeat or 0) >= 2 then
+				M._avatar_dirty = false
+				M.last_avatar_heartbeat = now
+				M.heartbeat()
+			end
+			if M.chat_open then
+				if now - last_save >= 30 then
+					M.save_config()
+					last_save = now
+				end
+				if now - last_users >= M.USERS_INTERVAL then
+					M._fetch_users_silent = true
+					M.fetch_users(true)
+					last_users = now
+				end
+			end
+			local sync_iv = M.chat_open and M.SYNC_INTERVAL or (M.BACKGROUND_SYNC_INTERVAL or 60)
+			if now - last_sync >= sync_iv then
+				M.poll()
+				last_sync = now
+			end
+			if now - last_crowns >= M.CROWNS_INTERVAL then
+				M.fetch_crowns(true)
+				last_crowns = now
+			end
+			if not M._pending_heartbeat and now - last_heartbeat >= M.HEARTBEAT_INTERVAL then
+				M.heartbeat()
+				last_heartbeat = now
+			end
+		end
+		if M._loop_gen == gen then M.loop_started = false end
+	end)
+end
 
-    lua_thread.create(function()
-        local last_heartbeat = 0
-        local last_sync = os.time()
-        local last_save = 0
-        local last_users = 0
-        local last_crowns = 0
-
-        while M.running do
-            wait(1000)
-            local now = os.time()
-            if M._avatar_dirty and not M._pending_heartbeat and now - (M.last_avatar_heartbeat or 0) >= 2 then
-                M._avatar_dirty = false
-                M.last_avatar_heartbeat = now
-                M.heartbeat()
-            end
-            if M.chat_open then
-                if now - last_save >= 30 then
-                    M.save_config()
-                    last_save = now
-                end
-                if now - last_sync >= M.SYNC_INTERVAL then
-                    M.poll()
-                    last_sync = now
-                end
-                if now - last_users >= M.USERS_INTERVAL then
-                    M._fetch_users_silent = true
-                    M.fetch_users(true)
-                    last_users = now
-                end
-            end
-            if now - last_crowns >= M.CROWNS_INTERVAL then
-                M.fetch_crowns(true)
-                last_crowns = now
-            end
-
-            if not M._pending_heartbeat and now - last_heartbeat >= M.HEARTBEAT_INTERVAL then
-                M.heartbeat()
-                last_heartbeat = now
-            end
+function M.send_analytics()
+    if M._analytics_sent or not M.enabled or M.base_url == '' then return false end
+    local s = ctx().settings or {}
+    if s.general and s.general.analytics == false then return false end
+    local platform = 'unknown'
+    if type(jit) == 'table' and jit.arch then platform = tostring(jit.arch) end
+    local queued = http('POST', '/analytics/launch', {
+        hwid = M.hwid,
+        version = tostring(ctx().version or '2.0.0'),
+        server = tonumber(M.get_server()) or 0,
+        mode = tostring(M.fraction_mode() or ''),
+        device = tostring(ctx().device or (IS_MOBILE and 'MOBILE' or 'PC')),
+        platform = platform,
+    }, nil, function(err)
+        M._analytics_sent = false
+        if ctx().settings and MODULE and MODULE.DEBUG then
+            print('[Analytics] ' .. tostring(err or ''))
         end
-    end)
+    end, nil, true)
+    M._analytics_sent = queued ~= false
+    return M._analytics_sent
 end
 
 
 function M.start()
     if M.started then return end
     if M.base_url == '' then M.base_url = M.default_url end
+    local ctx_enabled = ctx().enabled
     M.enabled = (not M.disabled) and (M.base_url ~= '')
+    if ctx_enabled ~= nil then M.enabled = (ctx_enabled == true) and (M.base_url ~= '') end
     if not M.enabled then return end
     if M.hwid == '' then
         M.hwid = make_hwid()
         M.save_config(true)
     end
     M.started = true; M.running = true; M.session_started_at = os.time(); M.system_messages = {}; M.start_loop()
+    M.send_analytics()
 end
 
 function M.set_disabled(value)
@@ -1794,6 +2245,8 @@ end
 
 function M.stop()
     M.running, M.started, M.loop_started, M.chat_open, M.network_thread_started = false, false, false, false, false
+    M._net_gen = (M._net_gen or 0) + 1
+	M._loop_gen = (M._loop_gen or 0) + 1
     M.users, M.all_users, M.messages, M.system_messages, M.online_any = {}, {}, {}, {}, {}
     M.crown_users, M.admin_users, M.banned_users = {}, {}, {}
     M.user_servers, M.user_devices, M.user_fractions = {}, {}, {}
@@ -1801,6 +2254,8 @@ function M.stop()
     M.mute_until, M.ban_until = {}, {}
     M._users_rev = (M._users_rev or 0) + 1
     M.network_tasks = {}
+    http_busy, http_busy_at = false, 0
+    http_pending = {}
     M.polling, M.pending_initial_sync = false, false
     M.online = false
     M.session = ''
@@ -1811,16 +2266,24 @@ function M.stop()
     M.last_fetch_users = 0
     M.last_fetch_crowns = 0
     M.last_send_at = 0
+    M._send_cd_level = 1
     M.last_group_mention_at = 0
     M._pending_heartbeat = false
+    M._send_inflight = false
     M.save_config(true)
 end
 
 function M.is_admin()
 	if M.disabled then return false end
+	local now = os.time()
+	local rev = M._users_rev or 0
+	if M._is_admin_cache ~= nil and M._is_admin_rev == rev and (now - (M._is_admin_at or 0)) < 2 then
+		return M._is_admin_cache
+	end
 	local my = M.get_nick()
-	if my ~= '' and M.admin_users[my] == true then return true end
-	return (M.admin and type(M.admin.is_admin) == 'function' and M.admin.is_admin(M.hwid)) or false
+	local res = (my ~= '' and M.admin_users[my] == true) or (M.admin and type(M.admin.is_admin) == 'function' and M.admin.is_admin(M.hwid)) or false
+	M._is_admin_cache, M._is_admin_at, M._is_admin_rev = res, now, rev
+	return res
 end
 function M.delete_message(id) if M.admin and type(M.admin.delete) == 'function' then return M.admin.delete(M, id) end end
 function M.mute_user(nick, minutes) if M.admin and type(M.admin.mute) == 'function' then return M.admin.mute(M, nick, minutes) end end
@@ -1855,11 +2318,11 @@ function M.restriction_left(nick, kind)
 	return left > 0 and left or 0
 end
 
-local crown_set_cache, crown_set_rev = nil, -1
+local crown_set_cache, crown_set_rev, crown_set_color = nil, -1, nil
 local function get_crown_set()
     local rev = M._users_rev or 0
-    if crown_set_cache and crown_set_rev == rev then return crown_set_cache end
     local gold = M.chat_nick_color or '{FFD700}'
+    if crown_set_cache and crown_set_rev == rev and crown_set_color == gold then return crown_set_cache end
     local set = {}
     for nick in pairs(M.crown_users) do
         if type(nick) == 'string' and nick ~= '' then
@@ -1871,7 +2334,7 @@ local function get_crown_set()
             set[nick] = (M.admin_users[nick] == true) and '{FF4444}' or gold
         end
     end
-    crown_set_cache, crown_set_rev = set, rev
+    crown_set_cache, crown_set_rev, crown_set_color = set, rev, gold
     return set
 end
 
@@ -1958,7 +2421,7 @@ local function message_time(timestamp)
 
     local result = ''
     local epoch = parse_iso_time(timestamp)
-    if epoch ~= 0 then
+    if epoch > 0 then
         if os.date('%d.%m.%Y', epoch) == os.date('%d.%m.%Y') then
             result = os.date('%H:%M', epoch)
         else
@@ -1981,7 +2444,7 @@ end
 
 local function since_text(value)
     local epoch = parse_iso_time(value)
-    if epoch ~= 0 then return os.date('%d.%m.%Y', epoch) end
+    if epoch > 0 then return os.date('%d.%m.%Y', epoch) end
     local year, month, day = tostring(value or ''):match('(%d%d%d%d)%-(%d%d)%-(%d%d)')
     if day then return day .. '.' .. month .. '.' .. year end
     return ''
@@ -1997,15 +2460,16 @@ function M.load_users()
 end
 
 function M.insert_mention(nick)
-	if not M.input then
+    if not ffi_ok then return end
+    if not M.input then
 		local im = ctx().imgui
 		if not im then return end
 		M.input = im.new.char[4096]('')
 	end
-    local current = ffi.string(M.input, 4096):match("^[^%z]*") or ""
+    local current = input_text()
     local addition = (current ~= '' and not current:match('%s$') and ' ' or '') .. '@' .. M.to_utf8(nick) .. ' '
     local text = utf8_cut(current .. addition, 4000)
-    ffi.fill(M.input, 4096, 0)
+    ffi.fill(M.input, ffi.sizeof(M.input), 0)
     ffi.copy(M.input, text)
     M.input_gen = (M.input_gen or 0) + 1
 end
@@ -2017,14 +2481,31 @@ local function draw_text_strikethrough(imgui, text, color)
     imgui.GetWindowDrawList():AddLine(imgui.ImVec2(pos.x, pos.y + size.y * 0.5), imgui.ImVec2(pos.x + size.x, pos.y + size.y * 0.5), imgui.GetColorU32Vec4(color))
 end
 
+local _srv_list_cache, _srv_list_at = nil, 0
+local function servers_list_cached()
+	local t = os.clock()
+	if _srv_list_cache and t - _srv_list_at < 30 then return _srv_list_cache end
+	local f = M.ctx and M.ctx.get_servers
+	local list = (type(f) == 'function') and f() or nil
+	_srv_list_cache = (type(list) == 'table') and list or {}
+	_srv_list_at = t
+	return _srv_list_cache
+end
+
 function M.draw(player)
     local c = ctx()
     if M.disabled then if M.window then M.window[0] = false end; return end
     if not M.input or not M.window or not c.imgui then return end
     local imgui = c.imgui
-    local fa = c.fa or {}
+    local fa = fa_proxy(c.fa)
     local u8 = c.u8
-    local function T(s) return (u8 and u8(s)) or s end
+    local function T(s)
+        local v = T_CACHE[s]
+        if v then return v end
+        v = (u8 and u8(s)) or s
+        T_CACHE[s] = v
+        return v
+    end
     local dpi = (c.settings and c.settings.ui and c.settings.ui.dpi) or 1.0
     local st = imgui.GetStyle()
     local light = ((c.settings or {}).ui or {}).theme == 2
@@ -2035,8 +2516,14 @@ function M.draw(player)
     if M.admin_lobby == '00' then
         server_name = 'Межпроектный'
     elseif isSampAvailable() then
-        pcall(function() server_name = getServerName(active_server) or '' end)
-        if server_name == '' and not M.admin_lobby then pcall(function() server_name = server_name_safe() or '' end) end
+        if type(getServerName) == 'function' then
+            local n = getServerName(active_server)
+            if type(n) == 'string' then server_name = n end
+        end
+        if server_name == '' and not M.admin_lobby and type(server_name_safe) == 'function' then
+            local n = server_name_safe()
+            if type(n) == 'string' then server_name = n end
+        end
     end
     local helper_online = 0
     for _, user in ipairs(M.all_users or {}) do if user.online then helper_online = helper_online + 1 end end
@@ -2082,15 +2569,16 @@ function M.draw(player)
         imgui.TextColored(red, (fa.CIRCLE_XMARK or fa.CIRCLE or '') .. T(' Не в сети'))
     end
     imgui.SameLine(0, 8 * dpi); imgui.TextColored(muted, '|')
-    imgui.SameLine(0, 8 * dpi); imgui.Text((fa.SERVER or '') .. ' ' .. T(header_server))
+    imgui.SameLine(0, 8 * dpi); imgui.Text("%s", (fa.SERVER or '') .. ' ' .. T(header_server))
     imgui.SameLine(0, 8 * dpi); imgui.TextColored(muted, '|')
-    imgui.SameLine(0, 8 * dpi); imgui.Text((fa.USERS or '') .. ' ' .. tostring(helper_online))
+    imgui.SameLine(0, 8 * dpi); imgui.Text("%s", (fa.USERS or '') .. ' ' .. tostring(helper_online))
+    if imgui.IsItemHovered() then imgui.SetTooltip(T('Пользователей онлайн')) end
     if M.my_banned then
         imgui.SameLine(0, 8 * dpi)
         local ban_text = (fa.BAN or '') .. ' ' .. T('Блокировка')
         if M.my_ban_until >= 9999999999 then ban_text = ban_text .. T(' (навсегда)')
         elseif M.my_ban_until > 0 then ban_text = ban_text .. ' (' .. M.format_remaining(M.my_ban_until - os.time()) .. ')' end
-        imgui.TextColored(red, ban_text)
+        imgui.TextColored(red, "%s", ban_text)
     elseif M.my_mute_until > os.time() then
         imgui.SameLine(0, 8 * dpi)
         imgui.TextColored(yellow, (fa.CLOCK or '') .. ' ' .. T('Мут: ') .. M.format_remaining(M.my_mute_until - os.time()))
@@ -2112,13 +2600,11 @@ function M.draw(player)
         M.server_pick_open = true
         if M.is_admin() then
             local cur_num = (M.admin_lobby == '00') and '00' or tostring(M.get_server())
-            local servers_list = {}
-            if M.ctx and type(M.ctx.get_servers) == 'function' then
-                local ok_l, list = pcall(M.ctx.get_servers)
-                if ok_l and type(list) == 'table' then servers_list = list end
+            local servers_list = servers_list_cached()
+            M.server_pick_idx = 1
+            for i, s in ipairs(servers_list) do
+                if tostring(s.number) == cur_num then M.server_pick_idx = i break end
             end
-            if not M.server_pick_combo_idx then M.server_pick_combo_idx = imgui.new.int(0) end
-            for i, s in ipairs(servers_list) do if tostring(s.number) == cur_num then M.server_pick_combo_idx[0] = i - 1; break end end
         end
     end
     if imgui.IsItemHovered() then imgui.SetTooltip(T('Выбор сервера')) end
@@ -2131,10 +2617,10 @@ function M.draw(player)
     imgui.SetNextWindowPos(imgui.ImVec2(wp.x + ws.x * 0.5, wp.y + ws.y * 0.40), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
     imgui.SetNextWindowSize(imgui.ImVec2(320 * dpi, 0), imgui.Cond.Always)
 
-    local function srv_solid(idx, fb)
+    local function srv_solid(idx, fallback)
         local col = st.Colors[idx]
         if col and (col.x + col.y + col.z) > 0 then return imgui.ImVec4(col.x, col.y, col.z, 1) end
-        return fb
+        return fallback
     end
     local srv_pal = {
         { imgui.Col.PopupBg,        srv_solid(imgui.Col.PopupBg,        light and imgui.ImVec4(0.96, 0.96, 0.97, 1) or imgui.ImVec4(0.10, 0.10, 0.12, 1)) },
@@ -2183,68 +2669,72 @@ function M.draw(player)
         imgui.PushStyleColor(imgui.Col.ChildBg, light and imgui.ImVec4(0, 0, 0, 0.04) or imgui.ImVec4(1, 1, 1, 0.05))
         if imgui.BeginChild('##srv_current', imgui.ImVec2(-1, 44 * dpi), true) then
             imgui.TextColored(muted, (fa.SERVER or '') .. T(' Текущий сервер'))
-            imgui.TextColored(green, T(active_server))
+            imgui.TextColored(green, "%s", T(active_server))
             imgui.SameLine()
             if header_server ~= '' and header_server ~= active_server then
-                imgui.TextColored(muted, T('· ' .. header_server))
+                imgui.TextColored(muted, '%s', T('· ' .. header_server))
             else
                 imgui.TextColored(muted, T('· домашний'))
             end
-            imgui.EndChild()
         end
+        imgui.EndChild()
         imgui.PopStyleColor()
         imgui.Spacing()
 
-        if M.is_admin() then
-            local servers_list = {}
-            if M.ctx and type(M.ctx.get_servers) == 'function' then
-                local ok_l, list = pcall(M.ctx.get_servers)
-                if ok_l and type(list) == 'table' then servers_list = list end
-            end
-            if #servers_list > 0 then
-                if not M.server_combo_strings or (M.server_combo_count or 0) ~= #servers_list then
-                    M.server_combo_strings = {}
-                    for i, s in ipairs(servers_list) do
-                        M.server_combo_strings[i] = T(tostring(s.name or '?') .. ' [' .. tostring(s.number or '?') .. ']')
-                    end
-                    M.server_combo_items = imgui.new['const char*'][#servers_list](M.server_combo_strings)
-                    M.server_combo_count = #servers_list
-                    if not M.server_pick_combo_idx then M.server_pick_combo_idx = imgui.new.int(0) end
-                end
-                imgui.TextColored(muted, T('Комната чата:'))
-                imgui.PushItemWidth(-1)
-                imgui.Combo('##ahm_server_combo', M.server_pick_combo_idx, M.server_combo_items, #servers_list)
-                imgui.PopItemWidth()
-                local selected = servers_list[M.server_pick_combo_idx[0] + 1]
-                imgui.Spacing()
-                local bw2 = (inner_w - st.ItemSpacing.x) / 2
-                imgui.PushStyleColor(imgui.Col.Button, accent)
-                imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, accent.x * 1.15), math.min(1, accent.y * 1.15), math.min(1, accent.z * 1.15), 1))
-                imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(accent.x * 0.85, accent.y * 0.85, accent.z * 0.85, 1))
-                imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
-                if imgui.Button((fa.PLUG or fa.FOLDER_OPEN or '') .. ' ' .. T('Подключить'), imgui.ImVec2(bw2, row_h)) then
-                    if selected then M.set_server(selected.number) end
-                    imgui.CloseCurrentPopup()
-                end
-                imgui.PopStyleColor(4)
-                imgui.SameLine()
-                if imgui.Button((fa.ARROW_LEFT or fa.ROTATE_LEFT or '') .. ' ' .. T('Назад'), imgui.ImVec2(bw2, row_h)) then
-                    if M.admin_lobby then M.return_home() end
-                    imgui.CloseCurrentPopup()
-                end
-            end
-        else
+		if M.is_admin() then
+			local servers_list = servers_list_cached()
+			if #servers_list > 0 then
+				imgui.TextColored(muted, '%s', T('Комната чата:'))
+				local list_h = math.min(5, #servers_list) * (imgui.GetTextLineHeight() + 6 * dpi)
+				imgui.PushStyleColor(imgui.Col.ChildBg, light and imgui.ImVec4(0, 0, 0, 0.04) or imgui.ImVec4(1, 1, 1, 0.05))
+				if imgui.BeginChild('##ahm_srv_list', imgui.ImVec2(-1, list_h), true) then
+					local idx = tonumber(M.server_pick_idx) or 1
+					if idx < 1 or idx > #servers_list then idx = 1 end
+					for i, s in ipairs(servers_list) do
+						local label = T(tostring(s.name or '?') .. ' [' .. tostring(s.number or '?') .. ']')
+						if imgui.Selectable(label .. '##ahm_srv_' .. i, i == idx) then
+							M.server_pick_idx = i
+						end
+					end
+				end
+				imgui.EndChild()
+				imgui.PopStyleColor()
+				local idx = tonumber(M.server_pick_idx) or 1
+				if idx < 1 or idx > #servers_list then idx = 1 end
+				local selected = servers_list[idx]
+				imgui.Spacing()
+				local bw2 = (inner_w - st.ItemSpacing.x) / 2
+				imgui.PushStyleColor(imgui.Col.Button, accent)
+				imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, accent.x * 1.15), math.min(1, accent.y * 1.15), math.min(1, accent.z * 1.15), 1))
+				imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(accent.x * 0.85, accent.y * 0.85, accent.z * 0.85, 1))
+				imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+				if imgui.Button((fa.PLUG or fa.FOLDER_OPEN or '') .. ' ' .. T('Подключить'), imgui.ImVec2(bw2, row_h)) then
+					local num = selected and selected.number
+					imgui.CloseCurrentPopup()
+					if num then M.set_server(num) end
+				end
+				imgui.SameLine()
+				if imgui.Button((fa.ARROW_LEFT or fa.ROTATE_LEFT or '') .. ' ' .. T('Назад'), imgui.ImVec2(bw2, row_h)) then
+					local had_lobby = M.admin_lobby ~= nil
+					imgui.CloseCurrentPopup()
+					if had_lobby then M.return_home() end
+				end
+				imgui.PopStyleColor(4)
+			end
+		else
             imgui.PushStyleColor(imgui.Col.Button, accent)
             imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, accent.x * 1.15), math.min(1, accent.y * 1.15), math.min(1, accent.z * 1.15), 1))
             imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(accent.x * 0.85, accent.y * 0.85, accent.z * 0.85, 1))
             imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
             if M.admin_lobby ~= '00' then
                 if imgui.Button((fa.GLOBE or '') .. ' ' .. T('В межпроектный чат'), imgui.ImVec2(-1, row_h)) then
-                    M.set_server('00'); imgui.CloseCurrentPopup()
+                    imgui.CloseCurrentPopup()
+                    M.queue_task(0, function() M.set_server('00') end)
                 end
             else
                 if imgui.Button((fa.ROTATE_LEFT or '') .. ' ' .. T('На свой сервер'), imgui.ImVec2(-1, row_h)) then
-                    M.return_home(); imgui.CloseCurrentPopup()
+                    imgui.CloseCurrentPopup()
+                    M.queue_task(0, function() M.return_home() end)
                 end
             end
             imgui.PopStyleColor(4)
@@ -2263,38 +2753,42 @@ function M.draw(player)
     end
     imgui.PopStyleColor(#srv_pal)
     local input_line_h = imgui.GetTextLineHeight() + st.FramePadding.y * 2
-    local current_text = ffi.string(M.input, 4096):match("^[^%z]*") or ""
+    local current_text = input_text()
     local nl = 1
     for _ in current_text:gmatch("\n") do nl = nl + 1 end
     local vis_lines = math.min(nl, M.MAX_INPUT_LINES or 2)
     local dynamic_input_h = math.min(input_line_h + (vis_lines - 1) * imgui.GetTextLineHeight(), ws.y * 0.35)
     local btn_size = dynamic_input_h
     local notice_line_h = imgui.GetTextLineHeight()
-    local notices_h = 0
-    if #M.notices > 0 then
-        notices_h = #M.notices * (notice_line_h + st.ItemSpacing.y)
-    end
-
     local input_w = region_w - send_w - btn_size * 2 - st.ItemSpacing.x * 3
-    local body_h = math.max(120 * dpi, imgui.GetContentRegionAvail().y - dynamic_input_h - st.ItemSpacing.y * 2 - notices_h)
+    local new_btn_h = ((M._new_count or 0) > 0 and M._at_bottom == false) and (frame_h + 2 * dpi) or 0
+    local body_h = math.max(120 * dpi, imgui.GetContentRegionAvail().y - dynamic_input_h - st.ItemSpacing.y * 2 - new_btn_h)
     local hist_w = M.show_users and (region_w - users_w - st.ItemSpacing.x) or region_w
-
     if M.pinned then
-        local pin_h = frame_h + 2 * dpi
-        body_h = body_h - pin_h - st.ItemSpacing.y
+        local pin_hidden = M.pinned_hidden == true
+        local pin_h = (pin_hidden and (frame_h * 0.7) or frame_h) + 2 * dpi
+        body_h = math.max(60 * dpi, body_h - pin_h - st.ItemSpacing.y)
         imgui.PushStyleColor(imgui.Col.ChildBg, light and imgui.ImVec4(0.98, 0.96, 0.86, 1) or imgui.ImVec4(0.16, 0.15, 0.10, 1))
         if imgui.BeginChild('##pinned_bar', imgui.ImVec2(region_w, pin_h), true, imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
             imgui.AlignTextToFramePadding()
             imgui.TextColored(yellow, (fa.THUMBTACK or fa.STAR or '') .. T(' Закреплено:'))
-            imgui.SameLine(0, 4 * dpi)
-            local ptxt = M.to_utf8(M.pinned.sender) .. ': ' .. M.pinned.text
-            if #ptxt > 90 then ptxt = ptxt:sub(1, 90):gsub('[\128-\191]+$', '') .. '...' end
-            imgui.Text(ptxt)
-            if M.is_admin() then
-                local un_s = frame_h - 2 * dpi
-                imgui.SameLine(0, 0)
-                imgui.SetCursorPosX(imgui.GetWindowContentRegionMax().x - un_s)
-                if imgui.Button((fa.CIRCLE_XMARK or 'X') .. '##unpin', imgui.ImVec2(un_s, un_s)) then
+            if not pin_hidden then
+                imgui.SameLine(0, 4 * dpi)
+                local ptxt = M.to_utf8(M.pinned.sender) .. ': ' .. M.pinned.text
+                if #ptxt > 90 then ptxt = ptxt:sub(1, 90):gsub('[\128-\191]+$', '') .. '...' end
+                imgui.Text("%s", ptxt)
+            end
+            local btn_s = frame_h - 2 * dpi
+            local right_x = imgui.GetWindowContentRegionMax().x
+            local show_unpin = M.is_admin() and not pin_hidden
+            imgui.SameLine(0, 0)
+            imgui.SetCursorPosX(right_x - btn_s - (show_unpin and (btn_s + 2 * dpi) or 0))
+            if imgui.Button((pin_hidden and (fa.CHEVRON_DOWN or '+') or (fa.CHEVRON_UP or '-')) .. '##pin_toggle', imgui.ImVec2(btn_s, btn_s)) then
+                M.pinned_hidden = not pin_hidden
+            end
+            if show_unpin then
+                imgui.SameLine(0, 2 * dpi)
+                if imgui.Button((fa.CIRCLE_XMARK or 'X') .. '##unpin', imgui.ImVec2(btn_s, btn_s)) then
                     M.set_pin(M.pinned.id, false)
                     M.pinned = nil
                 end
@@ -2317,8 +2811,8 @@ function M.draw(player)
             local text2 = T('Доступ к истории мессенджера закрыт администратором.')
             if M.my_ban_until >= 9999999999 then text2 = text2 .. '\n' .. T('Блокировка: навсегда')
             elseif M.my_ban_until > 0 then text2 = text2 .. '\n' .. T('Осталось: ') .. M.format_remaining(M.my_ban_until - os.time()) end
-            imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(text1).x) * 0.5); imgui.TextColored(red, text1)
-            imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(text2).x) * 0.5); imgui.TextColored(muted, text2)
+            imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(text1).x) * 0.5); imgui.TextColored(red, "%s", text1)
+            imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(text2).x) * 0.5); imgui.TextColored(muted, "%s", text2)
         else
 			local my_nick = M.get_nick()
 			local mouse = nil
@@ -2326,22 +2820,34 @@ function M.draw(player)
 				local io = imgui.GetIO()
 				if io then mouse = io.MousePos end
 			end)
-			local timeline = {}
-            for _, m in ipairs(M.messages) do m.is_system = false; timeline[#timeline + 1] = m end
-            if not M.hide_system then for _, s in ipairs(M.system_messages) do s.is_system = true; timeline[#timeline + 1] = s end end
-            table.sort(timeline, function(a, b)
-                if a.timestamp and b.timestamp and a.timestamp ~= '' and b.timestamp ~= '' then
-                    if a.timestamp == b.timestamp then return (a.id or 0) < (b.id or 0) end
-                    return a.timestamp < b.timestamp
-                end
-                return (a.id or 0) < (b.id or 0)
-            end)
-
+			local tl_key = table.concat({
+				tostring(M.messages), tostring(M.system_messages),
+				#M.messages, #M.system_messages,
+				tostring(M.messages[1]), tostring(M.messages[#M.messages]),
+				tostring(M.system_messages[1]), tostring(M.system_messages[#M.system_messages]),
+				tostring(M.hide_system), M.last_id, M.last_system_id
+			}, '|')
+			if M._tl_key ~= tl_key then
+				local t = {}
+				for _, m in ipairs(M.messages) do m.is_system = false; t[#t + 1] = m end
+				if not M.hide_system then for _, s in ipairs(M.system_messages) do s.is_system = true; t[#t + 1] = s end end
+				table.sort(t, function(a, b)
+					if a.timestamp and b.timestamp and a.timestamp ~= '' and b.timestamp ~= '' then
+						if a.timestamp == b.timestamp then return (a.id or 0) < (b.id or 0) end
+						return a.timestamp < b.timestamp
+					end
+					return (a.id or 0) < (b.id or 0)
+				end)
+				M._tl, M._tl_key = t, tl_key
+			end
+            local timeline = M._tl
+            local trash_prefix = (fa.TRASH_CAN or '') .. ' '
+            local deleted_label = T('Сообщение удалено')
             if #timeline == 0 then
                 local hint = T('Сообщений пока нет - напишите первым!')
                 imgui.SetCursorPosY(imgui.GetCursorPosY() + body_h * 0.35)
                 imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(hint).x) * 0.5)
-                imgui.TextColored(muted, hint)
+                imgui.TextColored(muted, "%s", hint)
             end
 
             local line_h = imgui.GetTextLineHeight()
@@ -2359,9 +2865,12 @@ function M.draw(player)
             local warn_icon = fa.TRIANGLE_EXCLAMATION or fa.CIRCLE_EXCLAMATION or '!'
 
             local function wrap_pixels(text, max_w)
+                local w = math.floor(max_w)
                 local cache = M._wrap_cache or {}
-                local key = tostring(text) .. '|' .. tostring(math.floor(max_w))
-                local cached = cache[key]
+                local by_w = cache[w]
+                if not by_w then by_w = {}; cache[w] = by_w end
+                text = tostring(text)
+                local cached = by_w[text]
                 if cached then return cached end
                 local out = {}
                 for raw_line in tostring(text):gmatch('[^\n]+') do
@@ -2373,8 +2882,17 @@ function M.draw(player)
                         else
                             if cur ~= '' then out[#out + 1] = cur end
                             while #word > 1 and imgui.CalcTextSize(word).x > max_w do
-                                local cut = #word
-                                while cut > 1 and imgui.CalcTextSize(word:sub(1, cut)).x > max_w do cut = cut - 1 end
+                                local lo, hi = 1, #word
+                                while lo < hi do
+                                    local mid = math.floor((lo + hi + 1) / 2)
+                                    if imgui.CalcTextSize(word:sub(1, mid)).x <= max_w then lo = mid else hi = mid - 1 end
+                                end
+                                local cut = lo
+                                while cut > 1 do
+                                    local b = word:byte(cut + 1)
+                                    if not b or b < 0x80 or b >= 0xC0 then break end
+                                    cut = cut - 1
+                                end
                                 out[#out + 1] = word:sub(1, cut)
                                 word = word:sub(cut + 1)
                             end
@@ -2384,7 +2902,7 @@ function M.draw(player)
                     out[#out + 1] = cur
                 end
                 if #out == 0 then out[1] = '' end
-                cache[key] = out
+                by_w[text] = out
                 M._wrap_cache_n = (M._wrap_cache_n or 0) + 1
                 if M._wrap_cache_n > 800 then
                     cache = {}
@@ -2408,18 +2926,45 @@ function M.draw(player)
                 return result
             end
 
+            local grp_sender, grp_ts, grp_day = nil, 0, nil
             for _, message in ipairs(timeline) do
+                local m_epoch = message._epoch
+                if m_epoch == nil then m_epoch = parse_iso_time(message.timestamp); message._epoch = m_epoch end
+                if message._day_str == nil then message._day_str = (m_epoch > 0) and os.date('%d.%m.%Y', m_epoch) or false end
+                local m_day = message._day_str or nil
+                if m_day and m_day ~= grp_day then
+                    grp_day = m_day
+                    grp_sender, grp_ts = nil, 0
+                    imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(m_day).x) * 0.5)
+                    imgui.TextColored(muted, "%s", m_day)
+                    imgui.Spacing()
+                end
                 if message.deleted or message.is_system then
-                    local txt = message.deleted and ((fa.TRASH_CAN or '') .. ' ' .. T('Сообщение удалено'))
+                    grp_sender, grp_ts = nil, 0
+                    local txt = message.deleted and (trash_prefix .. deleted_label)
                         or (warn_icon .. ' ' .. message.text)
+                    if message.cleared then
+                        local tw = imgui.CalcTextSize(txt).x
+                        local cy = imgui.GetCursorScreenPos().y + imgui.GetTextLineHeight() * 0.5
+                        local cx0 = cmin + (cw - tw) * 0.5
+                        local dl = imgui.GetWindowDrawList()
+                        if dl then
+                            pcall(function()
+                                dl:AddLine(imgui.ImVec2(cmin, cy), imgui.ImVec2(cx0 - 6 * dpi, cy), imgui.GetColorU32Vec4(muted), 1)
+                                dl:AddLine(imgui.ImVec2(cx0 + tw + 6 * dpi, cy), imgui.ImVec2(cmax, cy), imgui.GetColorU32Vec4(muted), 1)
+                            end)
+                        end
+                    end
                     imgui.SetCursorPosX(cmin + (cw - imgui.CalcTextSize(txt).x) * 0.5)
-                    imgui.TextColored(muted, txt)
+                    imgui.TextColored(muted, "%s", txt)
                     imgui.Spacing()
                 else
                     local sender = tostring(message.sender or '')
                     local is_mine = (sender == my_nick and my_nick ~= '')
                     local any_mention = message.is_mentioned == true
                     local time = message_time(message.timestamp)
+                    local same_group = (sender == grp_sender) and (m_epoch > 0) and (grp_ts > 0) and (m_epoch - grp_ts < 300)
+                    grp_sender, grp_ts = sender, m_epoch
                     local is_sender_admin = M.admin_users[sender] == true or (is_mine and M.is_admin())
                     local is_banned = M.banned_users[sender] == true
                     local sender_col = is_sender_admin and gold or (is_banned and red or (((M.users[sender] or M.online_any[sender]) and green) or muted))
@@ -2436,7 +2981,7 @@ function M.draw(player)
 
                     if M.show_avatars ~= false then
                         local body_lines = wrap_pixels(message.text, max_inner_w)
-                        local show_name = not is_mine
+                        local show_name = (not is_mine) and not same_group
                         local inner_w = time_w
                         if show_name then inner_w = math.max(inner_w, imgui.CalcTextSize(name_line).x) end
                         for _, ln in ipairs(body_lines) do inner_w = math.max(inner_w, imgui.CalcTextSize(ln).x) end
@@ -2469,22 +3014,20 @@ function M.draw(player)
                         end
                         local av_cx = cwp.x + ax
                         local av_cy = y0 + bubble_h * 0.5
+                        if not same_group then
                         pcall(function()
                             dl_child:AddCircleFilled(imgui.ImVec2(av_cx, av_cy), av_d * 0.5, imgui.GetColorU32Vec4(av_bg), 20)
                         end)
                         local gw = imgui.CalcTextSize(av_glyph).x
                         draw_glyph_outlined(imgui, dl_child, av_cx - gw * 0.5, av_cy - line_h * 0.5, av_glyph, imgui.GetColorU32Vec4(av_fg), av_out)
-                        if is_mine then
+                        end
+                        if is_mine and not same_group then
                             imgui.SetCursorScreenPos(imgui.ImVec2(cwp.x + ax - av_d * 0.5, y0 + bubble_h * 0.5 - av_d * 0.5))
                             imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
                             imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(1, 1, 1, 0.10))
                             imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(1, 1, 1, 0.18))
                             if imgui.Button('##self_av_' .. tostring(message.id), imgui.ImVec2(av_d, av_d)) then
-                                if M.is_admin() then
-                                    M.admin_panel = { id = message.id, sender = sender, text = message.text, time = time }
-                                    M.admin_confirm = nil
-                                    M.admin_panel_want_open = true
-                                end
+                                M.profile_nick = sender; M.profile_msg = message; M.profile_want_open = true
                             end
                             imgui.PopStyleColor(3)
                         end
@@ -2498,25 +3041,23 @@ function M.draw(player)
                             if is_banned then
                                 draw_text_strikethrough(imgui, name_line, sender_col)
                             else
-                                imgui.TextColored(sender_col, name_line)
+                                imgui.TextColored(sender_col, "%s", name_line)
                             end
-                            if imgui.IsItemClicked() and M.is_admin() then
-                                M.admin_panel = { id = message.id, sender = sender, text = message.text, time = time }
-                                M.admin_confirm = nil
-                                M.admin_panel_want_open = true
+                            if imgui.IsItemClicked() then
+                                M.profile_nick = sender; M.profile_msg = message; M.profile_want_open = true
                             end
                             ty = ty + line_h
                         end
                         local tcol = is_mine and text_on_out or text_on_in
                         for _, ln in ipairs(body_lines) do
                             imgui.SetCursorScreenPos(imgui.ImVec2(cwp.x + bx + pad, ty))
-                            imgui.TextColored(tcol, ln)
+                            imgui.TextColored(tcol, "%s", ln)
                             ty = ty + line_h
                         end
                         if time ~= '' then
                             local time_x = cwp.x + bx + bubble_w - pad - time_w
                             imgui.SetCursorScreenPos(imgui.ImVec2(time_x, ty))
-                            imgui.TextColored(is_mine and text_on_out or muted, time)
+                            imgui.TextColored(is_mine and text_on_out or muted, "%s", time)
                         end
 						if mouse and mouse.x >= cwp.x + bx and mouse.x <= cwp.x + bx + bubble_w
 							and mouse.y >= y0 and mouse.y <= y0 + bubble_h then
@@ -2536,6 +3077,10 @@ function M.draw(player)
                             local pill_h = line_h + 2 * dpi
                             local ry = y0 + bubble_h + 1 * dpi
                             local rx = is_mine and (cwp.x + bx + bubble_w - total_w) or (cwp.x + bx)
+                            local rx_min = cwp.x + cmin
+                            local rx_max = cwp.x + cmax - total_w
+                            if rx < rx_min then rx = rx_min end
+                            if rx_max > rx_min and rx > rx_max then rx = rx_max end
                             for _, p in ipairs(pills) do
                                 imgui.SetCursorScreenPos(imgui.ImVec2(rx, ry))
                                 imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
@@ -2555,17 +3100,15 @@ function M.draw(player)
                             end
                         end
                         local row_extra = has_reacts and (line_h + 4 * dpi) or 0
-                        imgui.SetCursorScreenPos(imgui.ImVec2(cwp.x + cmin, y0 + bubble_h + row_extra + 6 * dpi))
+                        imgui.SetCursorScreenPos(imgui.ImVec2(cwp.x + cmin, y0 + bubble_h + row_extra + (same_group and 2 * dpi or 6 * dpi)))
                     else
                         if is_banned then
                             draw_text_strikethrough(imgui, name_line, sender_col)
                         else
-                            imgui.TextColored(sender_col, name_line)
+                            imgui.TextColored(sender_col, "%s", name_line)
                         end
-                        if imgui.IsItemClicked() and M.is_admin() then
-                            M.admin_panel = { id = message.id, sender = sender, text = message.text, time = time }
-                            M.admin_confirm = nil
-                            M.admin_panel_want_open = true
+                        if imgui.IsItemClicked() then
+                            M.profile_nick = sender; M.profile_msg = message; M.profile_want_open = true
                         end
                         imgui.PushTextWrapPos(cmax - time_w - 2 * st.ItemSpacing.x)
                         if any_mention then imgui.PushStyleColor(imgui.Col.Text, yellow) end
@@ -2577,7 +3120,7 @@ function M.draw(player)
                             local tx = cmax - time_w
                             if tx > imgui.GetCursorPosX() then imgui.SameLine() end
                             imgui.SetCursorPosX(tx)
-                            imgui.TextColored(muted, time)
+                            imgui.TextColored(muted, "%s", time)
                         end
                         if has_reacts then
                             for i, rk in ipairs(react_keys) do
@@ -2599,10 +3142,24 @@ function M.draw(player)
             end
             M._at_bottom = (imgui.GetScrollY() >= imgui.GetScrollMaxY() - 8)
             if M.auto_scroll then imgui.SetScrollHereY(1.0); M.auto_scroll = false; M._at_bottom = true end
+            local total_msgs = #M.messages
+            if M._at_bottom then
+                M._new_count = 0
+            elseif M._last_msg_count and total_msgs > M._last_msg_count then
+                M._new_count = (M._new_count or 0) + (total_msgs - M._last_msg_count)
+            end
+            M._last_msg_count = total_msgs
         end
     end
     imgui.EndChild()
     imgui.PopStyleColor()
+
+    if new_btn_h > 0 then
+        if imgui.Button((fa.ARROW_DOWN or 'v') .. ' ' .. T('Новых сообщений: ') .. tostring(M._new_count) .. '##jump_bottom', imgui.ImVec2(-1, frame_h)) then
+            M.auto_scroll = true
+            M._new_count = 0
+        end
+    end
 
     local now_ts = os.time()
     local ni = 1
@@ -2610,27 +3167,34 @@ function M.draw(player)
         if M.notices[ni].until_ts <= now_ts then table.remove(M.notices, ni) else ni = ni + 1 end
     end
     if #M.notices > 0 then
-        local avail_w = imgui.GetContentRegionAvail().x
-        for _, n in ipairs(M.notices) do
-            local col = n.kind == 'err' and red or yellow
-            local ntxt = (fa.TRIANGLE_EXCLAMATION or '!') .. ' ' .. n.text
-            local nw = imgui.CalcTextSize(ntxt).x
-            local p = imgui.GetCursorScreenPos()
-            local x = p.x + avail_w - nw - 8 * dpi
-            local bg = light and imgui.ImVec4(0.15, 0.15, 0.15, 0.88) or imgui.ImVec4(0.04, 0.04, 0.04, 0.88)
-            
-            pcall(function()
-                local wdl = imgui.GetWindowDrawList()
-                wdl:AddRectFilled(imgui.ImVec2(x - 6 * dpi, p.y - 2 * dpi), imgui.ImVec2(p.x + avail_w, p.y + notice_line_h + 2 * dpi), imgui.GetColorU32Vec4(bg), 4 * dpi)
-                wdl:AddText(imgui.ImVec2(x, p.y), imgui.GetColorU32Vec4(col), ntxt)
-            end)
-            imgui.Dummy(imgui.ImVec2(avail_w, notice_line_h))
+        local wdl = imgui.GetWindowDrawList()
+        if wdl then
+            local base = imgui.GetCursorScreenPos()
+            local ny = base.y - 2 * dpi
+            for i = #M.notices, 1, -1 do
+                local n = M.notices[i]
+                local col = n.kind == 'err' and red or yellow
+                local ntxt = (fa.TRIANGLE_EXCLAMATION or '!') .. ' ' .. n.text
+                local nw = imgui.CalcTextSize(ntxt).x
+                local x = wp.x + ws.x - nw - 12 * dpi
+                ny = ny - notice_line_h - 4 * dpi
+                local bg = light and imgui.ImVec4(0.15, 0.15, 0.15, 0.88) or imgui.ImVec4(0.04, 0.04, 0.04, 0.88)
+                pcall(function()
+                    wdl:AddRectFilled(imgui.ImVec2(x - 8 * dpi, ny - 2 * dpi), imgui.ImVec2(x + nw + 8 * dpi, ny + notice_line_h + 2 * dpi), imgui.GetColorU32Vec4(bg), 4 * dpi)
+                    wdl:AddText(imgui.ImVec2(x, ny), imgui.GetColorU32Vec4(col), ntxt)
+                end)
+            end
         end
     end
 
     local rmb = false
     pcall(function() rmb = imgui.IsMouseReleased(1) end)
-    if rmb and M.hover_msg_id then
+    local win_hov = true
+    pcall(function()
+        local hf = imgui.HoveredFlags
+        win_hov = imgui.IsWindowHovered(hf and hf.ChildWindows or 0)
+    end)
+    if rmb and M.hover_msg_id and win_hov then
         M.msg_ctx_id = M.hover_msg_id
         local ok, io = pcall(imgui.GetIO)
         if ok and io and io.MousePos then
@@ -2651,7 +3215,7 @@ function M.draw(player)
             if mm.id == mid then mmsg = mm break end
         end
         if mmsg then
-            imgui.TextDisabled(T('Сообщение от ') .. M.to_utf8(mmsg.sender) .. ' · ' .. message_time(mmsg.timestamp))
+            imgui.TextDisabled("%s", T('Сообщение от ') .. M.to_utf8(mmsg.sender) .. ' · ' .. message_time(mmsg.timestamp))
             imgui.Separator()
             imgui.TextDisabled(T('Реакция:'))
             for i, key in ipairs(REACT_ICONS) do
@@ -2666,8 +3230,18 @@ function M.draw(player)
                 pcall(setClipboardText, to_clip(mmsg.text))
                 imgui.CloseCurrentPopup()
             end
-            if imgui.SmallButton((fa.FLAG or fa.TRIANGLE_EXCLAMATION or '') .. ' ' .. T('Пожаловаться')) then
-                M.report_message(mmsg)
+            if not mmsg.deleted and tostring(mmsg.sender or '') ~= M.get_nick() then
+                if imgui.SmallButton((fa.FLAG or fa.TRIANGLE_EXCLAMATION or '') .. ' ' .. T('Пожаловаться')) then
+                    M.report_message(mmsg)
+                    imgui.CloseCurrentPopup()
+                end
+            end
+            if imgui.SmallButton((fa.AT or '@') .. ' ' .. T('Упомянуть')) then
+                insert_to_input('@' .. M.to_utf8(mmsg.sender) .. ' ')
+                imgui.CloseCurrentPopup()
+            end
+            if imgui.SmallButton((fa.USER or fa.CIRCLE_INFO or '') .. ' ' .. T('Профиль')) then
+                M.profile_nick = mmsg.sender; M.profile_msg = mmsg; M.profile_want_open = true
                 imgui.CloseCurrentPopup()
             end
             if M.is_admin() then
@@ -2683,6 +3257,8 @@ function M.draw(player)
                     imgui.CloseCurrentPopup()
                 end
             end
+        else
+            imgui.CloseCurrentPopup()
         end
         imgui.EndPopup()
     else
@@ -2699,9 +3275,9 @@ function M.draw(player)
             imgui.SameLine(0, 4 * dpi)
             imgui.Text(T('Онлайн: '))
             imgui.SameLine(0, 2 * dpi)
-            imgui.TextColored(green, tostring(helper_online))
+            imgui.TextColored(green, "%s", tostring(helper_online))
             imgui.SameLine(0, 2 * dpi)
-            imgui.TextColored(muted, '/ ' .. tostring(#(M.all_users or {})))
+            imgui.TextColored(muted, "%s", '/ ' .. tostring(#(M.all_users or {})))
             local hide_label = T('Скрыть')
             local hide_w = imgui.CalcTextSize(hide_label).x + 2 * st.FramePadding.x
             imgui.SameLine(0, 0)
@@ -2713,7 +3289,7 @@ function M.draw(player)
                 if M.last_error ~= '' then
                     imgui.TextColored(red, T('Ошибка: '))
                     imgui.SameLine()
-                    imgui.TextDisabled(tostring(M.last_error))
+                    imgui.TextDisabled("%s", M.to_utf8(ru_net_error(M.last_error)))
                 end
             end
             local at_w = imgui.CalcTextSize('@').x + 2 * st.FramePadding.x
@@ -2731,7 +3307,7 @@ function M.draw(player)
                 if is_banned then
                     draw_text_strikethrough(imgui, text, col)
                 else
-                    imgui.TextColored(col, text)
+                    imgui.TextColored(col, "%s", text)
                 end
                 if imgui.IsItemClicked() and M.is_admin() then
                     M.admin_panel = { id = nil, sender = nick, text = '', time = '', since = since }
@@ -2755,7 +3331,7 @@ function M.draw(player)
                     elseif mute_left > 0 then
                         lines[#lines + 1] = T('Мут: ') .. M.format_remaining(mute_left)
                     end
-                    if #lines > 0 then imgui.SetTooltip(table.concat(lines, '\n')) end
+                    if #lines > 0 then imgui.SetTooltip("%s", table.concat(lines, '\n')) end
                 end
                 imgui.SameLine(0, 0)
                 imgui.SetCursorPosX(ucmax - at_w)
@@ -2771,6 +3347,79 @@ function M.draw(player)
         M.admin.draw_panel({ M = M, imgui = imgui, fa = fa, u8 = u8, dpi = dpi, st = st, yellow = yellow, gold = gold, red = red })
     end
 
+    if M.profile_want_open then
+        M.profile_want_open = false
+        imgui.OpenPopup('##ahm_profile')
+    end
+    if M.profile_nick and imgui.BeginPopupModal('##ahm_profile', nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoResize) then
+        local pn = M.profile_nick
+        local pm = M.profile_msg
+        local am, ai, ab, af, ao = resolve_other_avatar(pn, pm)
+        local av_d2 = 40 * dpi
+        local ap = imgui.GetCursorScreenPos()
+        local dl_p = imgui.GetWindowDrawList()
+        local av_bg = ab and imgui.ImVec4(ab[1] / 255, ab[2] / 255, ab[3] / 255, 1) or imgui.ImVec4(0.30, 0.50, 0.80, 1)
+        local av_fg = af and imgui.ImVec4(af[1] / 255, af[2] / 255, af[3] / 255, 1) or imgui.ImVec4(1, 1, 1, 1)
+        local ini = tostring(pn):sub(1, 2)
+        if type(string.rupper) == 'function' then ini = ini:rupper() else ini = ini:upper() end
+        local glyph = (am == 'icon' and (fa[ai] or nil)) or M.to_utf8(ini)
+        if dl_p then
+            pcall(function()
+                dl_p:AddCircleFilled(imgui.ImVec2(ap.x + av_d2 * 0.5, ap.y + av_d2 * 0.5), av_d2 * 0.5, imgui.GetColorU32Vec4(av_bg), 24)
+            end)
+        end
+        local gw = imgui.CalcTextSize(glyph).x
+        draw_glyph_outlined(imgui, dl_p, ap.x + av_d2 * 0.5 - gw * 0.5, ap.y + av_d2 * 0.5 - imgui.GetTextLineHeight() * 0.5, glyph, imgui.GetColorU32Vec4(av_fg), ao)
+        imgui.Dummy(imgui.ImVec2(av_d2, av_d2))
+        imgui.SameLine(0, 8 * dpi)
+        imgui.BeginGroup()
+        local is_adm = M.admin_users[pn] == true
+        local is_ban = M.banned_users[pn] == true
+        local nick_col = is_adm and gold or (is_ban and red or green)
+        imgui.TextColored(nick_col, "%s", (is_adm and ((fa.STAR or '') .. ' ') or '') .. M.to_utf8(pn) .. server_tag_for(pn))
+        local frac = M.user_fractions[pn] or ''
+        if frac ~= '' then imgui.TextColored(muted, '%s', T('Фракция: ') .. frac) end
+        local home = M.user_servers[pn] or ''
+        local dev = M.user_devices[pn] or ''
+        if home ~= '' or dev ~= '' then
+            imgui.TextColored(muted, '%s', T('Сервер: ') .. (home ~= '' and home or '-') .. '  ' .. T('Устройство: ') .. (dev ~= '' and dev or '-'))
+        end
+        if is_adm then imgui.TextColored(gold, (fa.USER_SHIELD or '') .. ' ' .. T('Администратор')) end
+        if is_ban then imgui.TextColored(red, (fa.BAN or '') .. ' ' .. T('Заблокирован')) end
+        local mu = M.mute_until[pn] or 0
+        if mu > os.time() then imgui.TextColored(yellow, (fa.CLOCK or '') .. ' ' .. T('Мут: ') .. M.format_remaining(mu - os.time())) end
+        imgui.EndGroup()
+        imgui.Separator()
+        if imgui.Button((fa.AT or '@') .. ' ' .. T('Упомянуть'), imgui.ImVec2(-1, 25 * dpi)) then
+            insert_to_input('@' .. M.to_utf8(pn) .. ' ')
+            M.profile_nick = nil
+            imgui.CloseCurrentPopup()
+        end
+        if pm and not pm.deleted and tostring(pm.sender or '') ~= M.get_nick() then
+            if imgui.Button((fa.FLAG or fa.TRIANGLE_EXCLAMATION or '') .. ' ' .. T('Пожаловаться'), imgui.ImVec2(-1, 25 * dpi)) then
+                M.report_message(pm)
+                M.profile_nick = nil
+                imgui.CloseCurrentPopup()
+            end
+        end
+        if M.is_admin() then
+            if imgui.Button((fa.USER_SHIELD or fa.GEAR or '') .. ' ' .. T('Админ-панель'), imgui.ImVec2(-1, 25 * dpi)) then
+                M.admin_panel = { id = pm and pm.id or nil, sender = pn, text = pm and pm.text or '', time = pm and message_time(pm.timestamp) or '' }
+                M.admin_confirm = nil
+                M.admin_panel_want_open = true
+                M.profile_nick = nil
+                imgui.CloseCurrentPopup()
+            end
+        end
+        if imgui.Button(T('Закрыть'), imgui.ImVec2(-1, 25 * dpi)) then
+            M.profile_nick = nil
+            imgui.CloseCurrentPopup()
+        end
+        imgui.EndPopup()
+    else
+        M.profile_nick = nil
+    end
+
     local old_scroll_size = st.ScrollbarSize
     st.ScrollbarSize = 0
     imgui.PushStyleColor(imgui.Col.FrameBg, input_bg)
@@ -2782,7 +3431,18 @@ function M.draw(player)
     imgui.PopStyleColor(3)
     st.ScrollbarSize = old_scroll_size
     if imgui.IsItemHovered() then imgui.SetTooltip(T('Enter - новая строка. Отправка - кнопкой справа.')) end
-
+    local rmin, rmax = imgui.GetItemRectMin(), imgui.GetItemRectMax()
+    local cc = utf16_len(current_text)
+    local ctxt = tostring(cc) .. '/' .. tostring(MENTION_MAX_CHARS)
+    local ccol = cc > MENTION_MAX_CHARS and red or (cc > MENTION_MAX_CHARS - 56 and yellow or muted)
+    local cw2 = imgui.CalcTextSize(ctxt).x
+    local wdl = imgui.GetWindowDrawList()
+    if wdl then
+        wdl:AddText(imgui.ImVec2(rmax.x - cw2 - 6 * dpi, rmax.y - imgui.GetTextLineHeight() - 2 * dpi), imgui.GetColorU32Vec4(ccol), ctxt)
+        if current_text == '' then
+            wdl:AddText(imgui.ImVec2(rmin.x + 6 * dpi, rmin.y + 4 * dpi), imgui.GetColorU32Vec4(muted), T('Написать сообщение...'))
+        end
+    end
     imgui.SameLine()
     imgui.PushStyleColor(imgui.Col.Button, btn_bg)
     imgui.PushStyleColor(imgui.Col.ButtonHovered, btn_hover)
@@ -2846,9 +3506,13 @@ function M.draw(player)
     imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(accent.x * 0.85, accent.y * 0.85, accent.z * 0.85, 1))
     imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
     if imgui.Button((fa.PAPER_PLANE or '>') .. T(' Отправить'), imgui.ImVec2(send_w, dynamic_input_h)) then
-        local text = ffi.string(M.input, 4096):match("^[^%z]*") or ""
-        if M.send(text) then
-            ffi.fill(M.input, 4096, 0)
+        local text = input_text()
+        if trim(text) == '' then
+            notice(su8('Введите сообщение'), 'warn')
+        elseif utf16_len(text) > MENTION_MAX_CHARS then
+            notice(su8('Слишком длинное сообщение: максимум 256 символов'), 'err')
+        elseif M.send(text) then
+            if M.input then ffi.fill(M.input, ffi.sizeof(M.input), 0) end
             M.input_gen = (M.input_gen or 0) + 1
         end
     end
@@ -2859,11 +3523,18 @@ function M.draw(player)
 end
 
 local function enter_room(lobby)
+    M._room_gen = (M._room_gen or 0) + 1
+    local room_gen = M._room_gen
     M.admin_lobby = lobby
     M.messages, M.system_messages = {}, {}
-	M.last_id, M.last_system_id = 0, 0
+    M.load_room_state()
     M.session = ''
     M.pending_initial_sync = true
+    M._hist_paging = false
+    if M.admin and M.admin._hist_base_max then
+        M.max_messages = M.admin._hist_base_max
+        M.admin._hist_base_max = nil
+    end
     M.msg_reactions, M.pinned = {}, nil
     M.all_users, M.online_any, M.users = {}, {}, {}
     M._users_rev = (M._users_rev or 0) + 1
@@ -2872,14 +3543,21 @@ local function enter_room(lobby)
         M._pending_heartbeat = true
         M.heartbeat(function(ok)
             M._pending_heartbeat = false
+            if M._room_gen ~= room_gen then return end
             if ok then
                 M.poll(true)
                 if M.chat_open then
-                    M._fetch_users_silent = false
-                    M.last_fetch_users = 0
-                    M.last_fetch_crowns = 0
-                    M.fetch_users(true)
-                    M.fetch_crowns(true)
+                    M._fetch_users_silent = true
+                    M.queue_task(1, function()
+                        if M._room_gen ~= room_gen then return end
+                        M.last_fetch_users = 0
+                        M.fetch_users(true)
+                    end)
+                    M.queue_task(2, function()
+                        if M._room_gen ~= room_gen then return end
+                        M.last_fetch_crowns = 0
+                        M.fetch_crowns(true)
+                    end)
                 end
             end
         end)
@@ -2907,11 +3585,17 @@ function M.set_server(value)
 end
 
 function M.print(text)
-    if type(sampAddChatMessage) == 'function' then
-        local prefix = tostring(ctx().chat_prefix or 'Arizona Helper')
-        local safe_text = to_clip(tostring(text))
-        pcall(sampAddChatMessage, '[' .. prefix .. '] {ffffff}' .. safe_text, ctx().message_color or 40703)
-    end
+	local n = ctx().settings and ctx().settings.notifications
+	local m = (type(n) == 'table' and n.mode) or nil
+	if m ~= 'chat' and m ~= 'cards' and m ~= 'both' and m ~= 'off' then
+		m = (type(n) == 'table' and n.overlay == false) and 'chat' or 'both'
+	end
+	if m == 'cards' or m == 'off' then return end
+	if type(sampAddChatMessage) == 'function' then
+		local prefix = tostring(ctx().chat_prefix or 'Arizona Helper')
+		local safe_text = to_clip(tostring(text))
+		sampAddChatMessage('[' .. prefix .. '] {ffffff}' .. safe_text, ctx().message_color or 40703)
+	end
 end
 
 function M.init(opts)
@@ -2939,7 +3623,6 @@ function M.init(opts)
     M.hwid = tostring(config.hwid or '')
 	M.room_last_ids = type(config.room_last_ids) == 'table' and config.room_last_ids or {}
 	M.load_room_state()
-    M.last_system_id = 0
     M.hide_system = config.hide_system == true
     M.show_avatars = config.show_avatars ~= false
     M.chat_crowns = config.chat_crowns ~= false
@@ -2962,7 +3645,10 @@ function M.init(opts)
         if ffi_ok then
             M.admin_mute_buf = ffi.new("int[1]", 15)
         end
+        if not M._onframe_registered then
+        M._onframe_registered = true
         ctx().imgui.OnFrame(function() return M.window and M.window[0] end, function(player) M.draw(player) end)
+    end
     end
     if type(ctx().module) == 'table' then
         ctx().module.Messenger = M
@@ -2977,8 +3663,13 @@ function M.init(opts)
     M.load_room_state()
     if M.enabled and M.session == '' and not M._pending_heartbeat then
         M._pending_heartbeat = true
+        M.pending_initial_sync = true
         M.heartbeat(function(ok)
             M._pending_heartbeat = false
+            if ok and M.pending_initial_sync then
+                M.pending_initial_sync = false
+                M.poll(true)
+            end
         end)
     end
     return M
