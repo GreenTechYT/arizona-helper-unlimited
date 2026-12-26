@@ -1,10 +1,14 @@
--- LIB_VERSION: 1.0
+-- LIB_VERSION: 1.1
 local imgui = require 'mimgui'
 local ImVec2 = imgui.ImVec2
 local ImVec4 = imgui.ImVec4
 
 local IS_MOBILE = (MONET_VERSION ~= nil)
-local DPI = IS_MOBILE and (MONET_DPI_SCALE or 1) or 1
+local function DPI()
+	local v = IS_MOBILE and tonumber(MONET_DPI_SCALE) or tonumber(_G.__ah_pie_dpi)
+	if not v or v <= 0 then v = 1 end
+	return math.max(0.5, math.min(4, v))
+end
 
 local function pieGetDrawList()
 	local ok, dl = pcall(function() return imgui.GetForegroundDrawList() end)
@@ -39,8 +43,8 @@ local function NewPieMenuContext(MaxPieMenuStack, MaxPieItemCount, RadiusEmpty, 
 	local obj = {
 		c_iMaxPieMenuStack = MaxPieMenuStack or 8,
 		c_iMaxPieItemCount = MaxPieItemCount or 12,
-		c_iRadiusEmpty = RadiusEmpty or 30 * DPI,
-		c_iRadiusMin = RadiusMin or 30 * DPI,
+		c_iRadiusEmpty = RadiusEmpty or 30 * DPI(),
+		c_iRadiusMin = RadiusMin or 30 * DPI(),
 		c_iMinItemCount = MinItemCount or 3,
 		c_iMinItemCountPerLevel = MinItemCountPerLevel or 3,
 		m_oPieMenuStack = {},
@@ -87,6 +91,9 @@ local function BeginPiePopup(menuCtx, pName, iMouseButton, bForceOpen)
 	if bForceOpen then menuCtx.m_bOpen = true end
 	if not menuCtx.m_bOpen then return false end
 	menuCtx.m_bClose = false
+	local d = DPI()
+	menuCtx.c_iRadiusEmpty = math.max(8, 30 * d)
+	menuCtx.c_iRadiusMin = math.max(8, 30 * d)
 	local iCurrentFrame = imgui.GetFrameCount()
 	if menuCtx.m_iLastFrame < (iCurrentFrame - 1) then
 		if IS_MOBILE then
@@ -154,6 +161,10 @@ local function EndPiePopup(menuCtx, bWantClose)
 				local fSinOuter = math.sin(item_outer_ang_min + fAngleStepOuter * iSeg)
 				if iSeg < arc_segments then
 					local VtxCurrentIdx = pDrawList._VtxCurrentIdx
+					if type(VtxCurrentIdx) ~= 'number' then
+						local vb = pDrawList.VtxBuffer
+						VtxCurrentIdx = ((vb and vb.Size) or 0) - (arc_segments + 1) * 2
+					end
 					pDrawList:PrimWriteIdx(VtxCurrentIdx + 0)
 					pDrawList:PrimWriteIdx(VtxCurrentIdx + 2)
 					pDrawList:PrimWriteIdx(VtxCurrentIdx + 1)
@@ -218,7 +229,8 @@ local function BeginPieMenu(menuCtx, pName, bEnabled)
 	oPieMenu.m_oItemSizes[oPieMenu.m_iCurrentIndex] = oTextSize
 	local fSqrDiameter
 	if IS_MOBILE then
-		fSqrDiameter = oTextSize.x * 15 * DPI + oTextSize.y * 30 * DPI
+		local d = DPI()
+		fSqrDiameter = oTextSize.x * 15 * d + oTextSize.y * 30 * d
 	else
 		fSqrDiameter = (oTextSize.x * oTextSize.x / 2) + (oTextSize.y * oTextSize.y / 2)
 	end
@@ -247,9 +259,10 @@ local function PieMenuItem(menuCtx, pName, bEnabled)
 	oPieMenu.m_oItemSizes[oPieMenu.m_iCurrentIndex] = oTextSize
 	local fSqrDiameter
 	if IS_MOBILE then
-		fSqrDiameter = oTextSize.x * 15 * DPI + oTextSize.y * 30 * DPI
+		local d = DPI()
+		fSqrDiameter = oTextSize.x * 15 * d + oTextSize.y * 30 * d
 	else
-		fSqrDiameter = (oTextSize.x * oTextSize.x / 3) + (oTextSize.y * oTextSize.y / 3)
+		fSqrDiameter = (oTextSize.x * oTextSize.x / 2) + (oTextSize.y * oTextSize.y / 2)
 	end
 	if fSqrDiameter > oPieMenu.m_fMaxItemSqrDiameter then oPieMenu.m_fMaxItemSqrDiameter = fSqrDiameter end
 	oPieMenu.m_oItemIsSubMenu[oPieMenu.m_iCurrentIndex] = false
