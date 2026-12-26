@@ -1,5 +1,6 @@
--- LIB_VERSION: 1.1
+-- LIB_VERSION: 1.2
 local M = {}
+local IS_MOBILE = (MONET_VERSION ~= nil)
 
 local function dir_of(base, path)
 	local p = tostring(path)
@@ -11,7 +12,7 @@ local function dir_of(base, path)
 			return base .. '/Backup/' .. sub
 		end
 	end
-	return base .. '/Backup'
+	return base .. '/Backup/Other'
 end
 
 local function name_of(path)
@@ -28,7 +29,7 @@ end
 
 function M.guest_file_for(base, base_file)
 	if not base_file then return '' end
-	return base .. '/Backup/' .. base_file .. '.bak'
+	return base .. '/Backup/Other/' .. base_file .. '.bak'
 end
 
 local function ensure_dir(dir)
@@ -46,7 +47,9 @@ function M.ensure(base, path)
 	return ensure_dir(dir_of(base, path))
 end
 
-function M.copy(src, dst)
+local inflight = {}
+
+local function copy_impl(src, dst)
 	local f = io.open(src, 'rb')
 	if not f then return false end
 	local data = f:read('*a')
@@ -57,9 +60,10 @@ function M.copy(src, dst)
 	local tmp = dst .. '.tmp'
 	local o = io.open(tmp, 'wb')
 	if not o then return false end
-	local ok = o:write(data)
-	o:close()
-	if not ok then
+	local wok = o:write(data)
+	local wsz = wok and (o:seek('end') or 0) or 0
+	local cok = o:close()
+	if not wok or cok == false or wsz ~= #data then
 		pcall(os.remove, tmp)
 		return false
 	end
@@ -78,6 +82,14 @@ function M.copy(src, dst)
 	end
 	pcall(os.remove, old)
 	return true
+end
+
+function M.copy(src, dst)
+	if inflight[dst] then return false end
+	inflight[dst] = true
+	local ok, res = pcall(copy_impl, src, dst)
+	inflight[dst] = nil
+	return ok and res == true
 end
 
 local function collect(cfg, missing_only, ignore_src)
@@ -147,8 +159,7 @@ function M.stats(cfg)
         if doesFileExist(item.dst) then
             local f = io.open(item.dst, 'rb')
             if f then
-                local content = f:read('*a') or ''
-                local size = #content
+                local size = f:seek("end") or 0
                 f:close()
                 count = count + 1
                 bytes = bytes + size
@@ -160,22 +171,61 @@ end
 
 function M.clear(base, modules, account_dirs)
 	local root = base .. '/Backup'
-	local function wipe(dir)
+	local function wipe(dir, depth)
+		depth = (depth or 0) + 1
+		if depth > 12 then return end
 		if not doesDirectoryExist(dir) then return end
 		local ok, files = pcall(getDirectoryFiles, dir)
 		if ok and type(files) == 'table' then
 			for _, f in ipairs(files) do
-				local p = tostring(f)
-				if not p:find('[/\\]') then p = dir .. '/' .. p end
-				pcall(os.remove, p)
+				local nm = tostring(f):match('[^/\\]+$') or ''
+				if nm ~= '' and nm ~= '.' and nm ~= '..' then
+					local p = tostring(f)
+					if not p:find('[/\\]') then p = dir .. '/' .. p end
+					if doesDirectoryExist(p) then
+						wipe(p, depth)
+					else
+						pcall(os.remove, p)
+					end
+				end
 			end
 		end
-		pcall(removeDirectory, dir)
+		if IS_MOBILE then pcall(os.remove, dir) else pcall(win_sh_delete, dir) end
 	end
 	for _, name in ipairs(account_dirs or {}) do
 		wipe(root .. '/' .. name)
 	end
+	wipe(root .. '/Other')
 	wipe(root)
+end
+
+function M.ensure_other(base)
+	local root = tostring(base or '') .. '/Backup'
+	if base == nil or base == '' then return false end
+	ensure_dir(root)
+	return ensure_dir(root .. '/Other')
+end
+
+function M.migrate_other(base)
+	local root = tostring(base or '') .. '/Backup'
+	if base == nil or base == '' or not doesDirectoryExist(root) then return 0 end
+	local other = root .. '/Other'
+	ensure_dir(other)
+	local moved = 0
+	local ok, files = pcall(getDirectoryFiles, root)
+	if not ok or type(files) ~= 'table' then return 0 end
+	for _, name in ipairs(files) do
+		local fname = tostring(name):match('[^/\\]+$') or tostring(name)
+		local src = root .. '/' .. fname
+		local dst = other .. '/' .. fname
+		if doesFileExist(src) and not doesDirectoryExist(src) then
+			if not doesFileExist(dst) then
+				if os.rename(src, dst) then moved = moved + 1
+				elseif M.copy(src, dst) then pcall(os.remove, src); moved = moved + 1 end
+			end
+		end
+	end
+	return moved
 end
 
 function M.bind(ctx)
@@ -276,7 +326,7 @@ function M.bind(ctx)
 		local src = ctx.script_path
 		if not src or not doesFileExist(src) then return false end
 		B.ensure(settings_path())
-		local ok = M.copy(src, ctx.base .. '/Backup/Arizona Helper.lua.bak')
+		local ok = M.copy(src, ctx.base .. '/Backup/Other/Arizona Helper.lua.bak')
 		if ok then B.invalidate() end
 		return ok
 	end
