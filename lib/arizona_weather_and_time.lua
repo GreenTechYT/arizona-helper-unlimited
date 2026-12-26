@@ -1,12 +1,13 @@
--- LIB_VERSION: 1.0
+-- LIB_VERSION: 1.1
 local M = {}
+local IS_MOBILE = (MONET_VERSION ~= nil)
 M.MAX_TIME = 23
 M.MAX_WEATHER = 45
 M.locked_time = nil
 M.locked_weather = nil
 
 local TIME_ADDR, WEATHER_ADDR = 0xB70153, 0xC81320
-local loop_on, gen = false, 0
+local loop_on = false
 local snap
 
 local function clamp(v, max)
@@ -18,11 +19,13 @@ local function clamp(v, max)
 end
 
 function M.get_time()
+	if IS_MOBILE then return 0 end
 	local ok, v = pcall(readMemory, TIME_ADDR, 1, true)
 	return (ok and tonumber(v)) or 0
 end
 
 function M.get_weather()
+	if IS_MOBILE then return 0 end
 	local ok, v = pcall(readMemory, WEATHER_ADDR, 2, true)
 	return (ok and tonumber(v)) or 0
 end
@@ -47,23 +50,21 @@ end
 local function ensure_loop()
 	if loop_on then return end
 	loop_on = true
-	gen = gen + 1
-	local my = gen
 	lua_thread.create(function()
-		while loop_on and gen == my do
-			wait(500)
+		while true do
+			wait(IS_MOBILE and 5000 or 500)
 			local t, w = M.locked_time, M.locked_weather
-			if not t and not w then break end
-			if t and M.get_time() ~= t then M.set_time(t) end
-			if w and M.get_weather() ~= w then M.set_weather(w) end
+			if t then
+				if IS_MOBILE or M.get_time() ~= t then M.set_time(t) end
+			end
+			if w then
+				if IS_MOBILE or M.get_weather() ~= w then M.set_weather(w) end
+			end
 		end
-		if gen == my then loop_on = false end
 	end)
 end
 
 function M.stop()
-	loop_on = false
-	gen = gen + 1
 	M.locked_time, M.locked_weather = nil, nil
 end
 
