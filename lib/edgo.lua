@@ -1,4 +1,4 @@
--- LIB_VERSION: 1.1
+-- LIB_VERSION: 1.2
 local function setup(ctx)
 	ctx = ctx or {}
 	local u8 = ctx.u8
@@ -10,11 +10,50 @@ local function setup(ctx)
 		print('[EDGO] lib/edgo.lua: не переданы зависимости (u8, ffi, MODULE, settings, modules)')
 		return
 	end
+	if type(MODULE.Edgo) ~= 'table' then
+		print('[EDGO] lib/edgo.lua: MODULE.Edgo не создан хостом')
+		return
+	end
+	if MODULE.Edgo._lib_setup_done then return end
+	MODULE.Edgo._lib_setup_done = true
+	MODULE.Edgo._deferred = MODULE.Edgo._deferred or {}
+	local function edgo_after(delay_ms, fn)
+		if type(fn) ~= 'function' then return end
+		local q = MODULE.Edgo._deferred
+		if #q >= 64 then return end
+		q[#q + 1] = { due = os.clock() * 1000 + (delay_ms or 0), fn = fn }
+	end
+	MODULE.Edgo.after = edgo_after
 	local function edgo_lower(s)
 		if type(s) ~= "string" then return "" end
-		return s:rlower()
+		if type(string.rlower) == 'function' then return s:rlower() end
+		return s:lower()
 	end
 	MODULE.Edgo.lower = edgo_lower
+	local function edgo_msg(text)
+		local line = '[' .. CHAT_PREFIX .. '] {ffffff}' .. tostring(text or '')
+		if type(ctx.notify) == 'function' then
+			local ok = pcall(ctx.notify, 'edgo', line)
+			if ok then return end
+		end
+		local n = settings.notifications
+		if type(n) == 'table' and n.edgo == false then return end
+		sampAddChatMessage(line)
+	end
+	MODULE.Edgo.msg = edgo_msg
+	function MODULE.Edgo.suppress_message(text)
+		if type(text) ~= 'string' then return false end
+		local b = MODULE.Edgo.badge
+		local h = MODULE.Edgo.history
+		local active = (b and b.active) or MODULE.Edgo.pending_number ~= nil or (h and h.active)
+			or ((MODULE.Edgo._num_suppress_until or 0) > os.clock())
+		if not active then return false end
+		local low = edgo_lower((text:gsub('{%x%x%x%x%x%x}', '')))
+		if low:find('не состоите во фракции', 1, true) or low:find('не состоите в фракции', 1, true) then
+			return true
+		end
+		return false
+	end
 	local function format_nick_for_rp(nick)
 		if not nick or nick == "" then return "" end
 		nick = nick:gsub('%[%d+%]', '')
@@ -48,7 +87,15 @@ local function setup(ctx)
 		raknetBitStreamWriteInt16(bs, #str); raknetBitStreamWriteString(bs, str)
 		raknetBitStreamWriteInt32(bs, 0); raknetSendBitStream(bs); raknetDeleteBitStream(bs)
 	end
-	local function edgo_str(buf) return u8:decode(ffi.string(buf)):gsub("^%s+", ""):gsub("%s+$", "") end
+	local function edgo_str(buf)
+		if not buf then return '' end
+		local n = ffi.sizeof(buf)
+		local raw = (n > 0) and (ffi.string(buf, n):match('^[^%z]*') or '') or ''
+		if raw == '' then return '' end
+		local dec = u8:decode(raw)
+		if type(dec) ~= 'string' then dec = raw end
+		return (dec:gsub('^%s+', ''):gsub('%s+$', ''))
+	end
 	local function edgo_num(s) return tonumber(type(s) == "string" and s or tostring(s or "")) end
 	function MODULE.Edgo.collect()
 		return {
@@ -95,6 +142,15 @@ local function setup(ctx)
 	end
 	function MODULE.Edgo.say(line) table.insert(MODULE.Edgo.rp_queue, { line = line }) end
 	function MODULE.Edgo.done() table.insert(MODULE.Edgo.rp_queue, { done = true }) end
+	function MODULE.Edgo.format_found(raw)
+		local cols = {}
+		for c in raw:gmatch("[^\t]+") do table.insert(cols, c) end
+		if #cols >= 4 then
+			local tr = function(x) return x:gsub("[%[%]]", ""):gsub("^%s*(.-)%s*$", "%1") end
+			return { phone = tr(cols[2]), status = tr(cols[3]), rank = tr(cols[4]) }
+		end
+		return { phone = "-", status = "-", rank = "-" }
+	end
 	local function edgo_send_raw(bytes)
 		local bs = raknetNewBitStream()
 		for i = 1, #bytes do raknetBitStreamWriteInt8(bs, bytes[i]) end
@@ -113,8 +169,8 @@ local function setup(ctx)
 		b.closing = true; b.order = nil; b.org_pos = 0
 		MODULE.Edgo.queue.active = false; MODULE.Edgo.cmd_queue = {}; MODULE.Edgo.rp_queue = {}
 		MODULE.Binder.state.isActive = false
-		lua_thread.create(function() wait(1000); local bb = MODULE.Edgo.badge; bb.active = false; bb.closing = false; bb.phase = "phone" end)
-		if reason then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}' .. reason, message_color) end
+		edgo_after(1000, function() local bb = MODULE.Edgo.badge; bb.active = false; bb.closing = false; bb.phase = "phone" end)
+		if reason then edgo_msg('' .. reason) end
 	end
 	function MODULE.Edgo.clean(s) return s:gsub('%{......%}', ''):gsub('<<', ''):gsub('>>', ''):gsub('^%s*(.-)%s*$', '%1') end
 	function MODULE.Edgo.org_tag(name)
@@ -182,7 +238,7 @@ local function setup(ctx)
 	end
 	function MODULE.Edgo.start_unsu(arg)
 		if MODULE.Edgo.badge.active or MODULE.Binder.state.isActive then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив уже идёт, дождитесь завершения.', message_color); play_sound(); return
+			edgo_msg('Пробив уже идёт, дождитесь завершения.'); play_sound(); return
 		end
 		local d = { online = false, id = -1 }
 		if type(arg) == 'number' then
@@ -195,13 +251,13 @@ local function setup(ctx)
 			end
 		end
 		if not d.online then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Игрок не в сети. Используйте Offline-пробив с ручным вводом данных.', message_color); play_sound(); return
+			edgo_msg('Игрок не в сети. Используйте Offline-пробив с ручным вводом данных.'); play_sound(); return
 		end
 		MODULE.Edgo.Window[0] = false; MODULE.Binder.state.isActive = true
 		MODULE.Edgo.rp_queue = {}; MODULE.Edgo.cmd_queue = {}; MODULE.Edgo.last_send = 0
 		local b, who = edgo_init_badge('unsu', d)
 		if settings.mj.edgo_rp_enabled then info_stop_command() end
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} запущен.', message_color)
+		edgo_msg('Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} запущен.')
 		MODULE.Edgo.rp_start('unsu', who, false); MODULE.Edgo.send_cmd('/leaders')
 	end
 	function MODULE.Edgo.emit_result(mode, who, r, org_raw)
@@ -216,9 +272,9 @@ local function setup(ctx)
 			if found_gov then
 				local org = MODULE.Edgo.org_tag(org_raw)
 				local rank = (r and r.rank ~= "" and r.rank) or "-"
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Гражданин ' .. message_color_hex .. who .. '{ffffff} найден в организации: ' .. message_color_hex .. org .. '{ffffff}, на должности: ' .. message_color_hex .. rank .. '{ffffff}.', message_color)
+				edgo_msg('Гражданин ' .. message_color_hex .. who .. '{ffffff} найден в организации: ' .. message_color_hex .. org .. '{ffffff}, на должности: ' .. message_color_hex .. rank .. '{ffffff}.')
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Гражданин ' .. message_color_hex .. who .. '{ffffff} по базе ЭБГО на гос. службе не числится. Контакт: ' .. message_color_hex .. phone .. '{ffffff}.', message_color)
+				edgo_msg('Гражданин ' .. message_color_hex .. who .. '{ffffff} по базе ЭБГО на гос. службе не числится. Контакт: ' .. message_color_hex .. phone .. '{ffffff}.')
 			end
 			MODULE.Binder.state.isActive = false
 			MODULE.Edgo.stop_badge(nil)
@@ -229,7 +285,7 @@ local function setup(ctx)
 		if found_gov then
 			local org = MODULE.Edgo.org_tag(org_raw)
 			local rank = (r and r.rank ~= "" and r.rank) or "-"
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Гражданин ' .. message_color_hex .. who .. '{ffffff} найден в организации: ' .. message_color_hex .. org .. '{ffffff}, на должности: ' .. message_color_hex .. rank .. '{ffffff}.', message_color)
+			edgo_msg('Гражданин ' .. message_color_hex .. who .. '{ffffff} найден в организации: ' .. message_color_hex .. org .. '{ffffff}, на должности: ' .. message_color_hex .. rank .. '{ffffff}.')
 			MODULE.Edgo.say('/do ЭБГО: по гражданину ' .. who .. ' найдено совпадение.')
 			MODULE.Edgo.say('/do Организация: ' .. org .. ', должность: ' .. rank .. '.')
 			local extra = {}
@@ -238,7 +294,7 @@ local function setup(ctx)
 			if has_status then table.insert(extra, 'статус: ' .. r.status) end
 			if #extra > 0 then MODULE.Edgo.say('/do Дополнительно: ' .. table.concat(extra, ', ') .. '.') end
 		else
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Гражданин ' .. message_color_hex .. who .. '{ffffff} по базе ЭБГО на гос. службе не числится. Контакт: ' .. message_color_hex .. phone .. '{ffffff}.', message_color)
+			edgo_msg('Гражданин ' .. message_color_hex .. who .. '{ffffff} по базе ЭБГО на гос. службе не числится. Контакт: ' .. message_color_hex .. phone .. '{ffffff}.')
 			MODULE.Edgo.say('/do ЭБГО: запрос по гражданину ' .. who .. ' обработан.')
 			MODULE.Edgo.say('/do Гражданин: ' .. who .. ', контакт: ' .. phone .. ', статус: ' .. status .. '.')
 			if year then MODULE.Edgo.say('/do Год рождения: ' .. year .. '.') end
@@ -254,7 +310,8 @@ local function setup(ctx)
 		local cleaned = MODULE.Edgo.clean(raw)
 		local name, idstr = cleaned:match("([%w_]+)%s*%[(%d+)%]")
 		if not name or tonumber(idstr) ~= target_id then return nil end
-		local org = cleaned:match("[%-%-]%s*([^\t]+)") or "-"
+		local org = cleaned:match("%-%s*([^\t]+)") or "-"
+		org = org:gsub("%s*%-.*$", ""):gsub("%s*тел[:%s].*$", "")
 		org = org:gsub("^%s+", ""):gsub("%s+$", "")
 		local phone = cleaned:match("ТЕЛ[:%s]+(%d+)") or cleaned:match("%[%(]%s*(%d+)") or ""
 		return { org = org, phone = phone }
@@ -307,7 +364,7 @@ local function setup(ctx)
 			sampSendDialogResponse(id, 0, 0, ""); edgo_notfound_basic(b)
 		else
 			sampSendDialogResponse(id, 0, 0, "")
-			lua_thread.create(function() wait(80) if b.active then MODULE.Edgo.sched('open', nil, 0) end end)
+			edgo_after(80, function() if b.active then MODULE.Edgo.sched('open', nil, 0) end end)
 		end
 	end
 	local function edgo_parse_members(text, target_id, match_nick)
@@ -397,8 +454,7 @@ local function setup(ctx)
 				MODULE.Edgo.request_number(b.mode, b.display_name, { phone = hit.phone, status = "В штате", rank = role }, hit.org, b.target_id)
 			else
 				local cur = b.phase
-				lua_thread.create(function()
-					wait(250)
+				edgo_after(250, function()
 					if not b.active or b.phase ~= cur then return end
 					if cur == 'leaders' then 
 						b.phase = 'zams'; b.last_active_time = os.clock(); MODULE.Edgo.send_cmd('/zams')
@@ -514,8 +570,7 @@ local function setup(ctx)
 		local token = MODULE.Edgo._num_token
 		MODULE.Edgo.pending_number = { token = token, mode = mode, who = who, r = r, org_raw = org_raw, target_id = target_id }
 		sampSendChat('/number ' .. tostring(target_id)); MODULE.Edgo.last_send = os.clock() * 1000
-		lua_thread.create(function()
-			wait(3500)
+		edgo_after(3500, function()
 			local pn = MODULE.Edgo.pending_number
 			if pn and pn.token == token then MODULE.Edgo.pending_number = nil; MODULE.Edgo.emit_result(pn.mode, pn.who, pn.r, pn.org_raw) end
 		end)
@@ -535,19 +590,19 @@ local function setup(ctx)
 	end
 	local function edgo_run_scan(mode)
 		if MODULE.Edgo.badge.active then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив уже идёт, дождитесь завершения.', message_color); play_sound(); return
+			edgo_msg('Пробив уже идёт, дождитесь завершения.'); play_sound(); return
 		end
 		if MODULE.Binder.state.isActive then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color); play_sound(); return
+			edgo_msg('Дождитесь завершения предыдущей команды.'); play_sound(); return
 		end
 		local _now = os.clock()
 		if MODULE.Edgo.last_scan_time and (_now - MODULE.Edgo.last_scan_time) < 5 then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив можно запускать не чаще раза в 5 секунд.', message_color); play_sound(); return
+			edgo_msg('Пробив можно запускать не чаще раза в 5 секунд.'); play_sound(); return
 		end
 		MODULE.Edgo.last_scan_time = _now
 		local d = MODULE.Edgo.collect()
 		local ok, err = MODULE.Edgo.validate(d)
-		if not ok then sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}' .. err, message_color); play_sound(); return end
+		if not ok then edgo_msg('' .. err); play_sound(); return end
 		local who = MODULE.Edgo.ru_name(d)
 		MODULE.Edgo.Window[0] = false; MODULE.Binder.state.isActive = true
 		MODULE.Edgo.rp_queue = {}; MODULE.Edgo.cmd_queue = {}; MODULE.Edgo.last_send = 0
@@ -555,19 +610,19 @@ local function setup(ctx)
 			local b = MODULE.Edgo.badge
 			b.active = true; b.closing = true; b.mode = mode; b.phase = 'offline'
 			b.display_name = who; b.target_id = -1; b.match_nick = ""; b.last_active_time = os.clock()
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} по введённым данным.', message_color)
+			edgo_msg('Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} по введённым данным.')
 			MODULE.Edgo.rp_start(mode, who, true)
 			MODULE.Edgo.emit_result(mode, who, { phone = d.phone, status = d.status, rank = d.rank, year = d.year }, d.org)
 			return
 		end
 		if not d.id or not sampIsPlayerConnected(d.id) then
 			MODULE.Binder.state.isActive = false
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Введите корректный ID игрока в сети.', message_color); play_sound(); return
+			edgo_msg('Введите корректный ID игрока в сети.'); play_sound(); return
 		end
 		local b, who_full = edgo_init_badge(mode, d)
 		if settings.mj.edgo_rp_enabled then info_stop_command() end
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив ЭБГО для ' .. message_color_hex .. who_full .. '{ffffff} запущен.', message_color)
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Происходит поиск организации гражданина ' .. message_color_hex .. who_full .. '{ffffff}. Может занять некоторое время.', message_color)
+		edgo_msg('Пробив ЭБГО для ' .. message_color_hex .. who_full .. '{ffffff} запущен.')
+		edgo_msg('Происходит поиск организации гражданина ' .. message_color_hex .. who_full .. '{ffffff}. Может занять некоторое время.')
 		MODULE.Edgo.rp_start(mode, who, false); MODULE.Edgo.send_cmd('/leaders')
 	end
 	MODULE.Edgo.run_badge = function() edgo_run_scan('badge') end
@@ -576,39 +631,40 @@ local function setup(ctx)
 	MODULE.Edgo.run_bodycam = function() edgo_run_scan('bodycam') end
 	function MODULE.Edgo.run_history()
 		if not MODULE.Edgo.Online[0] then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}История имён доступна только в режиме Online (по ID игрока).', message_color); play_sound(); return
+			edgo_msg('История имён доступна только в режиме Online (по ID игрока).'); play_sound(); return
 		end
 		if MODULE.Binder.state.isActive then
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Дождитесь завершения предыдущей команды.', message_color); play_sound(); return
+			edgo_msg('Дождитесь завершения предыдущей команды.'); play_sound(); return
 		end
 		local d = MODULE.Edgo.collect()
 		local token
 		if d.online then
 			if not d.id or not sampIsPlayerConnected(d.id) then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Введите корректный ID игрока в сети.', message_color); play_sound(); return
+				edgo_msg('Введите корректный ID игрока в сети.'); play_sound(); return
 			end
 			token = sampGetPlayerNickname(d.id)
 		else
 			token = d.nick
 			if token == "" then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Для истории имён введите никнейм (Name_Surname) в поле "Имя и фамилия".', message_color); play_sound(); return
+				edgo_msg('Для истории имён введите никнейм (Name_Surname) в поле "Имя и фамилия".'); play_sound(); return
 			end
 		end
 		local now = os.time()
 		if now - (MODULE.Edgo.last_history_check or 0) < 15 then
 			local rem = 15 - (now - (MODULE.Edgo.last_history_check or 0))
-			sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Историю имён можно проверять не чаще раза в 15 секунд. Повторите через ' .. rem .. ' сек.', message_color)
+			edgo_msg('Историю имён можно проверять не чаще раза в 15 секунд. Повторите через ' .. rem .. ' сек.')
 			play_sound(); return
 		end
 		MODULE.Edgo.last_history_check = now
 		local who = MODULE.Edgo.ru_name(d)
 		MODULE.Edgo.Window[0] = false; MODULE.Binder.state.isActive = true
 		if settings.mj.edgo_rp_enabled then info_stop_command() end
-		sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} запущен.', message_color)
+		edgo_msg('Пробив ЭБГО для ' .. message_color_hex .. who .. '{ffffff} запущен.')
 		local H = MODULE.Edgo.history
 		H.active = true; H.finished = false; H.got = nil; H.waiting_result = false
 		H.token = token; H.display_name = who
-		lua_thread.create(function()
+		edgo_after(0, function() lua_thread.create(function()
+			local ok_h, err_h = pcall(function()
 			local p = rp_sex()
 			local rp_on = settings.mj.edgo_rp_enabled
 			if rp_on then
@@ -620,25 +676,36 @@ local function setup(ctx)
 			H.waiting_result = true
 			H.result_time = os.time()
 			sampSendChat('/phone'); wait(500); edgo_open_app(33); wait(500); sampSendChat('/phone')
-			while H.active and not H.finished and (os.time() - H.result_time) < 12 do wait(100) end
+			while H.active and not H.finished and (os.time() - H.result_time) < 12 do
+				if MODULE.Binder.state.isStop then
+					MODULE.Binder.state.isStop = false
+					H.active = false
+					edgo_msg('Пробив ЭБГО досрочно остановлен.')
+					return
+				end
+				wait(100)
+			end
 			H.active = false; H.waiting_result = false
 			if H.got and H.got ~= "" then
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Гражданин ' .. message_color_hex .. who .. '{ffffff}, ранее известен как: ' .. message_color_hex .. H.got .. '{ffffff}.', message_color)
+				edgo_msg('Гражданин ' .. message_color_hex .. who .. '{ffffff}, ранее известен как: ' .. message_color_hex .. H.got .. '{ffffff}.')
 				if rp_on then wait(4000) end
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Смен никнеймов ' .. message_color_hex .. who .. '{ffffff} в архиве ЭБГО: ' .. tostring(H.count or 0) .. '.', message_color)
+				edgo_msg('Смен никнеймов ' .. message_color_hex .. who .. '{ffffff} в архиве ЭБГО: ' .. tostring(H.count or 0) .. '.')
 				if rp_on then
 					sampSendChat('/do Архив ЭБГО: запрос по гражданину ' .. who .. ' обработан.'); wait(4000)
 					sampSendChat('/do Ранее был зарегистрирован как: ' .. H.got .. '.'); wait(4000)
 				end
 			else
-				sampAddChatMessage('[' .. CHAT_PREFIX .. '] {ffffff}Архивных записей о смене имени гражданина ' .. message_color_hex .. who .. '{ffffff} не обнаружено.', message_color)
+				edgo_msg('Архивных записей о смене имени гражданина ' .. message_color_hex .. who .. '{ffffff} не обнаружено.')
 				if rp_on then
 					sampSendChat('/do Архив ЭБГО: записей о прежних именах гражданина ' .. who .. ' не обнаружено.'); wait(4000)
 				end
 			end
 			if rp_on then sampSendChat('/me убрал'..p..' служебный КПК обратно.') end
+			end)
+			if not ok_h then print('[EDGO] history: ' .. tostring(err_h)) end
+			H.active = false; H.waiting_result = false
 			MODULE.Binder.state.isActive = false
-		end)
+		end) end)
 	end
 	function MODULE.Edgo.send_cmd(cmd) table.insert(MODULE.Edgo.cmd_queue, cmd) end
 	lua_thread.create(function()
@@ -688,6 +755,17 @@ local function setup(ctx)
 	lua_thread.create(function()
 		while true do
 			wait(50)
+			local dq = MODULE.Edgo._deferred
+			local now_ms = os.clock() * 1000
+			local di = 1
+			while di <= #dq do
+				if dq[di].due <= now_ms then
+					local t = table.remove(dq, di)
+					pcall(t.fn)
+				else
+					di = di + 1
+				end
+			end
 			local b = MODULE.Edgo.badge
 			if b and b.active then
 				local q = MODULE.Edgo.queue
