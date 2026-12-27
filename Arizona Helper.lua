@@ -336,7 +336,6 @@ local default_settings = {
 		disable_device_data = false,
 		analytics = true,
 		beta_tester = false,
-		fraction_mode = 'none',
 		ping = true,
 		report_cd_sec = 3,
 		last_shown_update = '',
@@ -736,7 +735,6 @@ function merge_defaults(default, loaded)
 	end
 	return has_changes
 end
-
 local function deep_copy(orig)
 	if type(orig) ~= 'table' then return orig end
 	local copy = {}
@@ -943,6 +941,7 @@ function load_settings()
     end
     local changed = migrate_settings(settings)
     if merge_defaults(default_settings, settings) then changed = true end
+    if settings.general.fraction_mode == nil then settings.general.fraction_mode = 'none' end
     if settings.general.version ~= thisScript().version then
         settings.general.version = thisScript().version
         changed = true
@@ -2625,7 +2624,7 @@ function save_module(key, silent)
     if not silent then print('Модуль "' .. module.name .. '" сохранён') end
     return true
 end
-function load_module(key)
+function load_module(key, silent)
     local module = modules[key]
     if not module then print('Неизвестный модуль: ' .. tostring(key)) return end
     local loaded = nil
@@ -2637,8 +2636,13 @@ function load_module(key)
     if not loaded then
         local tmp = module.path .. '.tmp'
         if doesFileExist(tmp) then
-            os.rename(tmp, module.path)
-            loaded, raw_content = read_json_file(module.path)
+            if doesFileExist(module.path) then
+                pcall(os.remove, module.path .. '.corrupt')
+                pcall(os.rename, module.path, module.path .. '.corrupt')
+            end
+            if os.rename(tmp, module.path) then
+                loaded, raw_content = read_json_file(module.path)
+            end
         end
     end
     if not loaded then
@@ -2661,6 +2665,7 @@ function load_module(key)
         recovered = true
         print('Модуль "' .. module.name .. '" инициализирован настройками по умолчанию')
     end
+    raw_content = tostring(raw_content or '')
     if key == 'sobes' and type(module.data.sobes_builtin) == 'table' then
         loaded.sobes_builtin = module.data.sobes_builtin
     end
@@ -2725,8 +2730,8 @@ function load_module(key)
     module.__loaded = true
     if changed then
         save_module(key)
-        print('Модуль "' .. module.name .. '" обновлён под новую версию')
-    else
+        if not silent then print('Модуль "' .. module.name .. '" обновлён под новую версию') end
+    elseif not silent then
         print('Модуль "' .. module.name .. '" загружен')
     end
 end
@@ -8735,8 +8740,9 @@ local DOWNLOAD_HANDLERS = {
 			notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Загрузка всех кастомных т/с успешно завершена!', message_color)
 			play_sound()
 		end
+		local silent = modules.vehicles._silent_update == true
 		modules.vehicles._silent_update = false
-		load_module('vehicles')
+		load_module('vehicles', silent)
 		initialize_vehicles()
 		return true
 	end,
@@ -9365,7 +9371,7 @@ function check_resources()
 	if veh_path and (not doesFileExist(veh_path) or is_html_garbage(veh_path)) then
 		pcall(os.remove, veh_path)
 		local srv_num = tonumber(getServerNumber()) or 0
-		downloadFileFromUrlToPath(VEHICLES_BASE .. (srv_num > 300 and 'Rodina.json' or 'Arizona.json'), veh_path, 'vehicles')
+		downloadFileFromUrlToPath(VEHICLES_BASE .. (srv_num > 300 and 'Rodina.json' or '.json'), veh_path, 'vehicles')
 	end
 	MODULE.Update._libs_no_versions = (type(MODULE.Update.lib_versions) ~= 'table')
 	local ok, count = sync_libs(MODULE.Update.libs or DEFAULT_LIBS, true, nil, true)
@@ -16568,6 +16574,11 @@ imgui.OnFrame(
 							local ny_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
 							local ny_mode = settings.ui.newyear or 'auto'
 							local ny_on = ny_active()
+							local function ny_all_off()
+								return settings.ui.ny_garland == false
+									and settings.ui.ny_snow == false
+									and settings.ui.ny_logo == false
+							end
 							MODULE.Main._ny_modes = MODULE.Main._ny_modes or {
 								{ id = 'auto', label = 'Авто',      tip = 'С 20 декабря по 8 января включается само.' },
 								{ id = 'on',   label = 'Включить',  tip = 'Показывать всегда, независимо от даты.' },
@@ -16585,6 +16596,11 @@ imgui.OnFrame(
 								end
 								if imgui.Button(su8(m.label) .. '##ny_mode_' .. m.id, imgui.ImVec2(ny_bw, 24 * dpi)) and not act then
 									settings.ui.newyear = m.id
+									if m.id ~= 'off' and ny_all_off() then
+										settings.ui.ny_garland = true
+										settings.ui.ny_snow = true
+										settings.ui.ny_logo = true
+									end
 									save_settings()
 									if LOGO then LOGO.ny_checked = 0 end
 								end
@@ -16594,39 +16610,40 @@ imgui.OnFrame(
 							local function ny_cb(key, label, tip)
 								local cb = MODULE.Main[key .. '_cb']
 								if not cb then cb = imgui.new.bool(settings.ui[key] ~= false); MODULE.Main[key .. '_cb'] = cb end
-								cb[0] = settings.ui[key] ~= false
-								if not ny_on then
+								local active = ny_active()
+								local enabled = settings.ui[key] ~= false
+								cb[0] = enabled
+								local dim = (not active) or (not enabled)
+								if dim then
 									imgui.PushStyleColor(imgui.Col.Text, ny_gray)
 									imgui.PushStyleColor(imgui.Col.CheckMark, ny_gray)
 								end
 								if imgui.Checkbox(su8(label) .. '##' .. key, cb) then
-									if ny_on then
+									if active then
 										settings.ui[key] = cb[0]
-										save_settings()
 										if key == 'ny_logo' and LOGO then LOGO.ny_checked = 0 end
+										if ny_all_off() then settings.ui.newyear = 'off' end
+										save_settings()
 									else
-										cb[0] = settings.ui[key] ~= false
+										cb[0] = enabled
 									end
 								end
-								if not ny_on then
-									imgui.PopStyleColor(2)
-									if imgui.IsItemHovered() then
-										imgui.SetTooltip(su8'Оформление сейчас не показывается. Выберите «Включить», чтобы посмотреть вне сезона.')
+								if dim then imgui.PopStyleColor(2) end
+								if imgui.IsItemHovered() then
+									if not active then
+										imgui.SetTooltip(su8'Оформление не показывается. Выберите «Авто» или «Включить».')
+									elseif not enabled then
+										imgui.SetTooltip(su8(tip) .. '\n' .. su8'Выключено. Нажмите, чтобы включить.')
+									else
+										imgui.SetTooltip(su8(tip))
 									end
-								elseif imgui.IsItemHovered() then
-									imgui.SetTooltip(su8(tip))
 								end
 							end
 							ny_cb('ny_garland', 'Гирлянда по контуру', 'Огоньки по внешней рамке всех окон хелпера.')
 							imgui.SameLine()
 							ny_cb('ny_snow', 'Снег в окнах', 'Хлопья снега поверх содержимого окон.')
 							imgui.SameLine()
-							ny_cb('ny_logo', 'Логотип', 'Праздничный логотип вместо обычного, если загружен ny_logo.png.')
-							if not ny_on then
-								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
-								imgui.TextDisabled(su8'Оформление появится с 20 декабря. Режим «Включить» показывает его сразу.')
-								imgui.PopTextWrapPos()
-							end
+							ny_cb('ny_logo', 'Новогодняя шапка', 'Праздничный логотип вместо обычного.')
 						end
 						imgui.Separator()
 						imgui.AlignTextToFramePadding()
