@@ -29,7 +29,8 @@ local DEFAULT_LIBS = {
 	'arizona_network.lua',
 	'arizona_autodoor.lua',
 	'arizona_weather_and_time.lua',
-	'arizona_camhack.lua'
+	'arizona_camhack.lua',
+	'arizona_newyear.lua'
 }
 local sync_libs
 local UPDATE_STATUS = {
@@ -196,6 +197,9 @@ local pie_ok, pie = pcall(require, 'mimgui_piemenu')
 local notify_ok, notify_mod = pcall(require, 'arizona_notify')
 local autodoor_ok, autodoor_mod = pcall(require, 'arizona_autodoor')
 local wt_ok, wt_mod = pcall(require, 'arizona_weather_and_time')
+
+local newyear_ok, newyear_mod = pcall(require, 'arizona_newyear')
+
 local sizeX, sizeY = getScreenResolution()
 print('Библиотеки успешно подключены!')
 do
@@ -490,10 +494,19 @@ local default_settings = {
 		moonmonet_color = 40703,
 		message_color = 40703,
 		outline_thickness = 1.0,
-		newyear = 'auto',
-		ny_garland = true,
-		ny_snow = true,
-		ny_logo = true,
+	},
+	ny = {
+		mode = 'auto',
+		garland = true,
+		snow = true,
+		logo = true,
+		snow_mode = 'medium',
+		leds = 20,
+		led_hz = 0.35,
+		led_size = 2.5,
+		led_pattern = 'wave',
+		greeted = {},
+		ny_music = true,
 	},
 	mj = {
 		auto_time = true,
@@ -2907,6 +2920,84 @@ if modules.crosshair and modules.crosshair.data then
     if _G.__crosshair_font then renderFreeFont(_G.__crosshair_font) end
     _G.__crosshair_font = renderCreateFont(_G.__crosshair_font_nm, _G.__crosshair_font_sz, 1)
 end
+----------------------------------------------[ FAST MENU ]-----------------------------------------
+FM = { cache = {}, base = {} }
+
+function FM.base_set(menu)
+	local leader = (menu == 'Leader FastMenu')
+	local mode = tostring(get_fraction_mode())
+	local key = (leader and 'M:' or 'C:') .. mode
+	local hit = FM.base[key]
+	if hit then return hit end
+	local set = {}
+	local ok, defs = pcall(get_fraction_cmds, mode, leader)
+	if ok and type(defs) == 'table' then
+		for _, c in ipairs(defs) do
+			if type(c) == 'table' and c.in_fastmenu == true then
+				local n = tostring(c.cmd or '')
+				if n ~= '' then set[n] = true end
+			end
+		end
+	end
+	FM.base[key] = set
+	return set
+end
+
+function FM.is_base(menu, e)
+	if type(e) ~= 'table' or e.kind ~= 'cmd' then return false end
+	return FM.base_set(menu)[tostring(e.cmd or '')] == true
+end
+
+function FM.entries(menu)
+	local ok, f = pcall(imgui.GetFrameCount)
+	if not ok or type(f) ~= 'number' then f = math.floor(imgui.GetTime() * 60) end
+	local c = FM.cache[menu]
+	if c and c.frame == f then return c.list end
+
+	local leader = (menu == 'Leader FastMenu')
+	local d = modules.commands.data
+	local arr = leader and d.commands_manage.my or d.commands.my
+	local k = leader and 'fast_custom_manage' or 'fast_custom'
+	if type(d[k]) ~= 'table' then d[k] = {} end
+	local list = d[k]
+
+	local map, present = {}, {}
+	for _, cmd in ipairs(arr) do
+		local key = tostring(cmd.cmd or '')
+		if key ~= '' then map[key] = cmd end
+	end
+	for i = #list, 1, -1 do
+		local e = list[i]
+		if e.kind == nil then e.kind = 'tpl' end
+		if e.kind == 'cmd' then
+			local key = tostring(e.cmd or '')
+			if map[key] == nil then table.remove(list, i) else present[key] = true end
+		end
+	end
+	for _, cmd in ipairs(arr) do
+		local key = tostring(cmd.cmd or '')
+		if key ~= '' and cmd.arg == '{id}' and cmd.in_fastmenu == true and not present[key] then
+			list[#list + 1] = { kind = 'cmd', cmd = key, enable = true }
+			present[key] = true
+		end
+	end
+
+	FM.cache[menu] = { frame = f, map = map, list = list }
+	return list
+end
+
+function FM.find(menu, cmd)
+	FM.entries(menu)
+	return FM.cache[menu].map[tostring(cmd or '')]
+end
+
+function FM.line(tpl, pid)
+	local id_s = tostring(pid)
+	local nick = (type(sampGetPlayerNickname) == 'function') and tostring(sampGetPlayerNickname(pid) or '') or ''
+	return (tostring(tpl or '')
+		:gsub('{id}', function() return id_s end)
+		:gsub('{nick}', function() return nick end))
+end
 -------------------------------------------[ CUSTOM COMMANDS ]--------------------------------------
 local custom_cmd_cache = {}
 function get_custom_cmd_data(key)
@@ -3694,6 +3785,117 @@ MODULE.Patrool.ImItemsMark = imgui.new['const char*'][#MODULE.Patrool.marks](MOD
 MODULE.Patrool.ImItemsCode = imgui.new['const char*'][#MODULE.Patrool.codes](MODULE.Patrool.codes)
 MODULE.Post.ImItemsCode = imgui.new['const char*'][#MODULE.Post.codes](MODULE.Post.codes)
 MODULE.Binder.ImItems = imgui.new['const char*'][#MODULE.Binder.item_list](MODULE.Binder.item_list)
+MODULE.Players = MODULE.Players or {}
+function MODULE.Players.clean(s)
+	s = tostring(s or ''):gsub('{%x%x%x%x%x%x}', '')
+	s = s:gsub('^%s*%[[^%]]*%]%s*', '')
+	return (s:gsub('^%s+', ''):gsub('%s+$', ''))
+end
+
+function MODULE.Players.nick(id)
+	id = tonumber(id)
+	if not id or id < 0 or not sampIsPlayerConnected(id) then return '' end
+	local n = MODULE.Players.clean(sampGetPlayerNickname(id))
+	if n == '' or n:find('^Player_') then return '' end
+	return n
+end
+
+function MODULE.Players.ru(id)
+	local n = MODULE.Players.nick(id)
+	if n == '' then return '' end
+	return translate(n) or n
+end
+
+function MODULE.Players.name(id)
+	local n = MODULE.Players.nick(id)
+	return (n:match('^(.-)_') or n)
+end
+
+function MODULE.Players.surname(id)
+	return (MODULE.Players.nick(id):match('_(.+)$') or '')
+end
+
+function MODULE.Players.doklad(id)
+	local n = MODULE.Players.nick(id)
+	if n == '' then return '' end
+	local a, b = n:match('^(.+)%_(.+)$')
+	if a and b then return a:sub(1, 1) .. '.' .. b end
+	return n
+end
+
+function MODULE.Players.full(id)
+	local n = MODULE.Players.nick(id)
+	if n == '' then return '' end
+	return n .. ' [' .. tostring(tonumber(id)) .. ']'
+end
+
+function MODULE.Players.remember(id)
+	id = tonumber(id)
+	if id and id >= 0 and sampIsPlayerConnected(id) then
+		MODULE.Players.aim = { id = id, at = os.clock() }
+	end
+end
+
+function MODULE.Players.last_id()
+	local c = MODULE.Players.aim
+	if c and sampIsPlayerConnected(c.id) then return c.id end
+	return nil
+end
+
+function MODULE.Players.sample(field)
+	local id = MODULE.Players.last_id()
+	if not id then return 'наведитесь ПКМ' end
+	if field == 'id' then return tostring(id) end
+	if field == 'nick' then return MODULE.Players.nick(id) end
+	if field == 'rp' then return (MODULE.Players.nick(id):gsub('_', ' ')) end
+	if field == 'ru' then return MODULE.Players.ru(id) end
+	if field == 'doklad' then return MODULE.Players.doklad(id) end
+	if field == 'name' then return MODULE.Players.name(id) end
+	if field == 'surname' then return MODULE.Players.surname(id) end
+	if field == 'full' then return MODULE.Players.full(id) end
+	return ''
+end
+
+function MODULE.Players.aim_id()
+	local c = MODULE.Players.aim
+	if not c or not sampIsPlayerConnected(c.id) then return nil end
+	local ttl = (MODULE.Binder.state.isActive and 60 or 10)
+	if (os.clock() - (c.at or 0)) > ttl then return nil end
+	return c.id
+end
+
+function MODULE.Players.near_id()
+	local c = MODULE.Players.near_cache
+	if c and (os.clock() - (c.at or 0)) <= 1.0 then return c.id end
+	local best, best_d = nil, math.huge
+	local mx, my, mz = getCharCoordinates(PLAYER_PED)
+	for _, id in ipairs(get_players()) do
+		local ok, h = sampGetCharHandleBySampPlayerId(id)
+		if ok and doesCharExist(h) then
+			local x, y, z = getCharCoordinates(h)
+			local d = getDistanceBetweenCoords3d(mx, my, mz, x, y, z)
+			if d < best_d then best, best_d = id, d end
+		end
+	end
+	MODULE.Players.near_cache = { id = best, at = os.clock() }
+	return best
+end
+
+lua_thread.create(function()
+	while true do
+		wait(100)
+		pcall(function()
+			if not isSampAvailable() or not sampIsLocalPlayerSpawned() then return end
+			local targeting, ped = getCharPlayerIsTargeting(PLAYER_HANDLE)
+			if not (targeting and ped and doesCharExist(ped)) then return end
+			local ok, id = sampGetPlayerIdByCharHandle(ped)
+			id = tonumber(id)
+			if not (ok and id and id >= 0) then return end
+			if id == select(2, sampGetPlayerIdByCharHandle(PLAYER_PED)) then return end
+			MODULE.Players.remember(id)
+		end)
+	end
+end)
 MODULE.Binder.tags = {
     {
         key = "my_id",
@@ -3775,6 +3977,245 @@ MODULE.Binder.tags = {
 		end
 	},
 	{
+		key = "aim_id",
+		description = "ID игрока под прицелом ПКМ",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local id = MODULE.Players.aim_id()
+			return id and tostring(id) or ''
+		end
+	},
+	{
+		key = "aim_nick",
+		description = "Никнейм игрока под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.nick(MODULE.Players.aim_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "aim_rp_nick",
+		description = "Никнейм под прицелом без _",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.nick(MODULE.Players.aim_id())
+			return n ~= '' and (n:gsub('_', ' ')) or 'Нету'
+		end
+	},
+	{
+		key = "aim_ru_nick",
+		description = "Имя Фамилия игрока под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.ru(MODULE.Players.aim_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "aim_doklad_nick",
+		description = "И.Фамилия игрока под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.doklad(MODULE.Players.aim_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "aim_name",
+		description = "Имя игрока под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local id = MODULE.Players.aim_id()
+			if not id then return 'Нету' end
+			return MODULE.Players.name(id)
+		end
+	},
+	{
+		key = "aim_surname",
+		description = "Фамилия игрока под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local id = MODULE.Players.aim_id()
+			if not id then return 'Нету' end
+			return MODULE.Players.surname(id)
+		end
+	},
+	{
+		key = "aim_full",
+		description = "Никнейм и ID под прицелом",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.full(MODULE.Players.aim_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "near_id",
+		description = "ID ближайшего игрока (до 8 м)",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local id = MODULE.Players.near_id()
+			return id and tostring(id) or ''
+		end
+	},
+	{
+		key = "near_nick",
+		description = "Никнейм ближайшего игрока",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.nick(MODULE.Players.near_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "near_ru_nick",
+		description = "Имя Фамилия ближайшего игрока",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.ru(MODULE.Players.near_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "near_full",
+		description = "Никнейм и ID ближайшего игрока",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function()
+			local n = MODULE.Players.full(MODULE.Players.near_id())
+			return n ~= '' and n or 'Нету'
+		end
+	},
+	{
+		key = "players_near",
+		description = "Количество игроков рядом (до 8 м)",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return tostring(#get_players()) end
+	},
+	{
+		key = "get_nick({id})",
+		description = "Никнейм игрока из ID команды",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_rp_nick({id})",
+		description = "Никнейм из ID без _",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_ru_nick({id})",
+		description = "Имя Фамилия игрока из ID",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_doklad_nick({id})",
+		description = "И.Фамилия игрока из ID",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_name({id})",
+		description = "Имя игрока из ID",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_surname({id})",
+		description = "Фамилия игрока из ID",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_full({id})",
+		description = "Никнейм и ID: Nick_Name [123]",
+		category = "Другие игроки",
+		mode = "all",
+		no_preview = true,
+		func = function() return '' end
+	},
+	{
+		key = "get_car_units",
+		description = "Напарники в вашем т/с",
+		category = "Другие игроки",
+		mode = "all",
+		func = function()
+			if not doesCharExist(PLAYER_PED) or not isCharInAnyCar(PLAYER_PED) then return 'Нету' end
+			local ok_car, car = pcall(storeCarCharIsInNoSave, PLAYER_PED)
+			if not ok_car or not car then return 'Нету' end
+			local ok_n, a, b = pcall(getNumberOfPassengers, car)
+			if not ok_n then return 'Нету' end
+			if (tonumber(b or a) or 0) <= 0 then return 'Нету' end
+			local my_id = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
+			local ok_all, all = pcall(getAllChars)
+			if not ok_all or type(all) ~= 'table' then return 'Нету' end
+			local units = ''
+			for _, v in ipairs(all) do
+				if doesCharExist(v) and isCharInAnyCar(v) then
+					local res, id = sampGetPlayerIdByCharHandle(v)
+					if res and id and id ~= my_id then
+						local ok_vc, vc = pcall(storeCarCharIsInNoSave, v)
+						if ok_vc and vc == car then
+							local d = MODULE.Players.doklad(id)
+							if d ~= '' then units = units .. d .. ' ' end
+						end
+					end
+				end
+			end
+			return units ~= '' and units or 'Нету'
+		end
+	},
+	{
+		key = "get_car_units_report",
+		description = "Состав юнита для доклада",
+		category = "Другие игроки",
+		mode = "all",
+		func = function()
+			local u = MODULE.Binder.tag.get_car_units()
+			return (u ~= '' and u ~= 'Нету') and (' в составе юнита ' .. u) or ''
+		end
+	},
+	{
 		key = "fraction",
 		description = "Название вашей фракции",
 		category = "Фракция",
@@ -3807,27 +4248,7 @@ MODULE.Binder.tags = {
 		description = "Приветствие по времени суток", 
 		category = "Общее", 
 		mode = "all",
-		func = function() return get_greeting_word() end },
-	{
-		key = "get_nick({id})",
-		description = "Никнейм игрока из ID",
-		category = "Общее",
-		mode = "all",
-		func = function() return '' end
-	},
-	{
-		key = "get_rp_nick({id})",
-		description = "Никнейм игрока из ID без _",
-		category = "Общее",
-		mode = "all",
-		func = function() return '' end
-	},
-	{
-		key = "get_ru_nick({id})",
-		description = "Имя Фамилия игрока из ID",
-		category = "Общее",
-		mode = "all",
-		func = function() return '' end
+		func = function() return get_greeting_word() end 
 	},
 	{
 		key = "get_cardinal",
@@ -4055,59 +4476,6 @@ MODULE.Binder.tags = {
 			if type(id) == 'number' and id >= 0 then return tostring(id) end
 			return ''
 		end
-	},
-	{
-		key = "get_car_units",
-		description = "Напарники в вашем т/с",
-		category = "Транспорт",
-		mode = "all",
-		func = function()
-			if not doesCharExist(PLAYER_PED) or not isCharInAnyCar(PLAYER_PED) then return 'Нету' end
-			local ok_car, car = pcall(storeCarCharIsInNoSave, PLAYER_PED)
-			if not ok_car or not car then return 'Нету' end
-			local ok_n, a, b = pcall(getNumberOfPassengers, car)
-			if not ok_n then return 'Нету' end
-			local count = tonumber(b or a) or 0
-			if count <= 0 then return 'Нету' end
-			local my_id = select(2, sampGetPlayerIdByCharHandle(PLAYER_PED))
-			local my_passengers = {}
-			local ok_all, all = pcall(getAllChars)
-			if not ok_all or type(all) ~= 'table' then return 'Нету' end
-			for _, v in ipairs(all) do
-				if doesCharExist(v) then
-					local res, id = sampGetPlayerIdByCharHandle(v)
-					if res and id and id ~= my_id and sampIsPlayerConnected(id) then
-						if isCharInAnyCar(v) then
-							local ok_vc, vc = pcall(storeCarCharIsInNoSave, v)
-							if ok_vc and vc == car then
-								table.insert(my_passengers, id)
-							end
-						end
-					end
-				end
-			end
-			if #my_passengers == 0 then return 'Нету' end
-			local units = ''
-			for _, idd in ipairs(my_passengers) do
-				local nickname = sampGetPlayerNickname(idd)
-				if nickname then
-					local last_name = nickname:match(".*_(.*)")
-					if last_name then
-						units = units .. nickname:sub(1, 1) .. "." .. last_name .. ' '
-					else
-						units = units .. nickname .. ' '
-					end
-				end
-			end
-			return units ~= '' and units or 'Нету'
-		end
-	},
-	{
-		key = "get_car_units_report",
-		description = "Состав юнита для доклада",
-		category = "Транспорт",
-		mode = "all",
-		func = function() local units = MODULE.Binder.tag.get_car_units(); return units ~= '' and units ~= 'Нету' and (' в составе юнита ' .. units) or '' end
 	},
 	{
 		key = "switchCarSiren",
@@ -4695,7 +5063,17 @@ MODULE.Binder.tags = {
 		func = function() return '' end
 	},
 }
-for _, tag in ipairs(MODULE.Binder.tags) do MODULE.Binder.tag[tag.key] = tag.func end
+MODULE.Binder._aim_fields = {
+	aim_id = 'id', aim_nick = 'nick', aim_rp_nick = 'rp', aim_ru_nick = 'ru',
+	aim_doklad_nick = 'doklad', aim_name = 'name', aim_surname = 'surname', aim_full = 'full',
+}
+for _, tag in ipairs(MODULE.Binder.tags) do
+	MODULE.Binder.tag[tag.key] = tag.func
+	local field = MODULE.Binder._aim_fields[tag.key]
+	if field then
+		tag.preview = function() return MODULE.Players.sample(field) end
+	end
+end
 function binder_tag_visible(tag)
 	if type(tag) ~= 'table' then return false end
 	if tag.mode and tag.mode ~= 'all' and tag.mode ~= get_fraction_mode() then return false end
@@ -4712,7 +5090,10 @@ function get_binder_tag_examples()
 		local examples = {}
 		for _, tag in ipairs(MODULE.Binder.tags) do
 			local example = ''
-			if tag.func and not tag.no_preview then
+			if type(tag.preview) == 'function' then
+				local ok, result = pcall(tag.preview)
+				if ok and result ~= nil then example = tostring(result) end
+			elseif tag.func and not tag.no_preview then
 				local ok, result = pcall(tag.func)
 				if ok and result then example = tostring(result) end
 			end
@@ -5391,84 +5772,6 @@ local CHECK_ID         = false
 local reason_cancel    = ''
 local isUpdateChecked = false
 ------------------------------------------------[ SOBES ]--------------------------------------------
-local function sobes_editor_fill(dst, src)
-	for _, item in ipairs(src or {}) do
-		local prepared = u8(tostring(item.text or '')):gsub('&', '\n')
-		table.insert(dst, {
-			label = imgui.new.char[128](u8(item.label or '')),
-			text = imgui.new.char[1024](prepared),
-		})
-	end
-end
-local function sobes_editor_reset(kind)
-	local ed = MODULE.SobesEditor
-	if not ed then return end
-	local d = modules.sobes.data
-	local src = ((d.sobes_builtin or {})[kind]) or {}
-	ed[kind] = {}
-	sobes_editor_fill(ed[kind], src)
-end
-local function sobes_editor_reset_main()
-	local ed = MODULE.SobesEditor
-	if not ed then return end
-	local bm = ((modules.sobes.data.sobes_builtin or {}).main) or {}
-	local docs_prepared = u8(tostring(bm.docs or '')):gsub('&', '\n')
-	local about_prepared = u8(tostring(bm.about or '')):gsub('&', '\n')
-	ed.main = {
-		docs = imgui.new.char[2048](docs_prepared),
-		about = imgui.new.char[2048](about_prepared),
-	}
-end
-local function sobes_editor_reset_all()
-	sobes_editor_reset('questions')
-	sobes_editor_reset('refusals')
-	sobes_editor_reset_main()
-end
-function init_sobes_editor()
-	ensure_sobes_defaults()
-	local qd = modules.sobes.data
-	local ed = { questions = {}, refusals = {} }
-	sobes_editor_fill(ed.questions, qd.sobes_quick_replies.questions)
-	sobes_editor_fill(ed.refusals, qd.sobes_quick_replies.refusals)
-	local m = (qd.sobes_quick_replies or {}).main or {}
-	m.items = m.items or {}
-	ed.main_rows = {
-		{ key = 'docs', label = imgui.new.char[128](u8(m.docs_label or 'Попросить документы')), text = imgui.new.char[1024](u8((m.docs or ''):gsub('&', '\n'))), cd = tonumber(m.docs_cd) or 3 },
-		{ key = 'about', label = imgui.new.char[128](u8(m.about_label or 'Расскажите о себе')), text = imgui.new.char[1024](u8((m.about or ''):gsub('&', '\n'))), cd = tonumber(m.about_cd) or 3 },
-		{ key = 'start', label = imgui.new.char[128](u8(m.start_label or 'Начать собеседование')), text = imgui.new.char[1024](u8((m.start_text or ''):gsub('&', '\n'))), cd = tonumber(m.start_cd) or 1.5 },
-		{ key = 'passed', label = imgui.new.char[128](u8(m.passed_label or 'Собеседование пройдено')), text = imgui.new.char[1024](u8((m.passed_text or ''):gsub('&', '\n'))), cd = tonumber(m.passed_cd) or 1 },
-		{ key = 'invite', label = imgui.new.char[128](u8(m.invite_label or 'Пригласить в организацию')), text = imgui.new.char[1024](u8((m.invite_text or ''):gsub('&', '\n'))), cd = tonumber(m.invite_cd) or 1 },
-	}
-	for _, it in ipairs(m.items) do
-		table.insert(ed.main_rows, { key = nil, label = imgui.new.char[128](u8(it.label or 'Новый пункт')), text = imgui.new.char[1024](u8((it.text or ''):gsub('&', '\n'))), cd = tonumber(it.cd) or 3 })
-	end
-	ed.sel = {}
-	MODULE.SobesEditor = ed
-end
-local function sobes_editor_read(rows)
-	local out = {}
-	for _, row in ipairs(rows) do
-		local label = u8:decode(ffi.string(row.label)):gsub('^%s+', ''):gsub('%s+$', '')
-		local text = u8:decode(ffi.string(row.text))
-		text = text:gsub('\r\n', '\n'):gsub('\r', '\n')
-		local lines = {}
-		for line in text:gmatch('[^\n]+') do
-			line = line:gsub('^%s+', ''):gsub('%s+$', '')
-		if line ~= '' then table.insert(lines, line) end
-		end
-		text = table.concat(lines, '\n')
-		if label ~= '' and text ~= '' then
-			table.insert(out, { label = label, text = text, cd = tonumber(row.cd) or 3 })
-		end
-	end
-	return out
-end
-
-local function sobes_main_text(key)
-	local q = modules.sobes.data.sobes_quick_replies or {}
-	local m = q.main or {}
-	return tostring(m[key] or '')
-end
 local function sobes_say(text, cd)
 	text = tostring(text or '')
 	local delay = tonumber(cd)
@@ -5489,7 +5792,6 @@ local function sobes_say(text, cd)
 		line = apply_binder_tags(line)
 		if line ~= '' then table.insert(lines, line) end
 	end
-
 	lua_thread.create(function()
 		for i, line in ipairs(lines) do
 			sampSendChat(line)
@@ -5497,12 +5799,11 @@ local function sobes_say(text, cd)
 		end
 	end)
 end
-_G.AHM_NO_UI = true
 --------------------------------------------[ FUNCTION ]---------------------------------------
 function main()
     if not isSampLoaded() or not isSampfuncsLoaded() then return end
     while not isSampAvailable() do wait(0) end
-	if type(logo_prewarm) == 'function' then pcall(logo_prewarm) end
+	if type(LOGO) == 'table' and type(LOGO.warm) == 'function' then pcall(LOGO.warm) end
 
     require_terms()
 
@@ -5566,6 +5867,28 @@ function main()
             print('Не удалось загрузить lib/edgo.lua: ' .. tostring(edgo_setup))
         end
     end
+
+	if newyear_ok and type(newyear_mod) == 'table' and type(newyear_mod.init) == 'function' then
+		MODULE.NewYear = newyear_mod.init({
+			imgui = imgui,
+			fa = fa,
+			su8 = su8,
+			settings = settings,
+			get_settings = function() return settings end,
+			save_settings = save_settings,
+			screen = function() return sizeX, sizeY end,
+			toast = net_toast,
+			logo_dirty = function()
+				if LOGO then
+					LOGO.ny_at, LOGO.ny_val, LOGO.ny_skip = 0, nil, 0
+				end
+			end,
+			ny_music_path = config_dir .. '/Resourse/ny_music.mp3',
+		})
+	else
+		MODULE.NewYear = nil
+		print('Не удалось загрузить lib/arizona_newyear.lua')
+	end
 
     if not is_account_fully_setup() then
         repeat wait(0) until sampIsLocalPlayerSpawned()
@@ -6171,10 +6494,16 @@ function run_command_lines(chat_cmd, cmd_arg, cmd_text, cmd_waiting, args)
 		local id, number, arg
 		local modifiedText = cmd_text
 		local function apply_nick_formats(id)
-			local nick = sampGetPlayerNickname(id) or ''
-			modifiedText = modifiedText:gsub('%{get_nick%(%{id%}%)%}', function() return nick end)
-			modifiedText = modifiedText:gsub('%{get_rp_nick%(%{id%}%)%}', function() return (nick:gsub('_', ' ')) end)
-			modifiedText = modifiedText:gsub('%{get_ru_nick%(%{id%}%)%}', function() return translate(nick) or '' end)
+			local P = MODULE.Players
+			local nick = P.nick(id)
+			modifiedText = modifiedText
+				:gsub('%{get_nick%(%{id%}%)%}', function() return nick end)
+				:gsub('%{get_rp_nick%(%{id%}%)%}', function() return (nick:gsub('_', ' ')) end)
+				:gsub('%{get_ru_nick%(%{id%}%)%}', function() return P.ru(id) end)
+				:gsub('%{get_doklad_nick%(%{id%}%)%}', function() return P.doklad(id) end)
+				:gsub('%{get_name%(%{id%}%)%}', function() return P.name(id) end)
+				:gsub('%{get_surname%(%{id%}%)%}', function() return P.surname(id) end)
+				:gsub('%{get_full%(%{id%}%)%}', function() return P.full(id) end)
 		end
 		if cmd_arg == '{arg}' then
 			if args and args ~= '' then modifiedText = modifiedText:gsub('{arg}', function() return args end); arg_check = true
@@ -7834,8 +8163,9 @@ function play_sound()
 	pcall(setAudioStreamState, _G.__notify_sound_stream, 1)
 end
 function show_fast_menu(id)
-	if isParamSampID(id) then 
+	if isParamSampID(id) then
 		MODULE.FastMenu.player_id = tonumber(id)
+		MODULE.Players.remember(id)
 		MODULE.FastMenu.Window[0] = true
 	else
 		if hotkey_ok and settings.binds.fastmenu then
@@ -7849,6 +8179,7 @@ end
 function show_leader_fast_menu(id)
 	if isParamSampID(id) then
 		MODULE.LeaderFastMenu.player_id = tonumber(id)
+		MODULE.Players.remember(id)
 		MODULE.LeaderFastMenu.Window[0] = true
 	else
 		if hotkey_ok and settings.binds.leader_fastmenu then
@@ -8754,6 +9085,11 @@ local DOWNLOAD_HANDLERS = {
 		end
 		return true
 	end,
+	ny_music = function()
+		local NY = MODULE.NewYear
+		if NY and type(NY.stop_music) == 'function' then pcall(NY.stop_music) end
+		return true
+	end,
 	lib = function(path)
 		local mod = (tostring(path or ''):match('[^/\\]+$') or ''):gsub('%.lua$', '')
 		if mod ~= '' then
@@ -9360,7 +9696,11 @@ function check_resources()
 		pcall(os.remove, config_dir .. "/Resourse/notify.mp3")
 		downloadFileFromUrlToPath(RES_BASE .. 'notify.mp3', config_dir .. "/Resourse/notify.mp3", 'notify')
 	end
-	if type(ny_active) == 'function' and ny_active() and settings.ui.ny_logo ~= false then
+	if not doesFileExist(config_dir .. "/Resourse/ny_music.mp3") or is_html_garbage(config_dir .. "/Resourse/ny_music.mp3") then
+		pcall(os.remove, config_dir .. "/Resourse/ny_music.mp3")
+		downloadFileFromUrlToPath(RES_BASE .. 'ny_music.mp3', config_dir .. "/Resourse/ny_music.mp3", 'ny_music')
+	end
+	do
 		local ny_path = config_dir .. '/Resourse/ny_logo.png'
 		if not doesFileExist(ny_path) or is_html_garbage(ny_path) then
 			pcall(os.remove, ny_path)
@@ -9972,192 +10312,168 @@ function isActiveCrosshairMode()
     return memory_ok and memory.getint16(0xB6F1A8, false) == 53
 end
 ----------------------------------------------[ LOGO ]----------------------------------------------
-local LOGO = {
-	tex = nil, path = nil, failed = false, err = nil, tried_at = 0,
-	safe = nil, sig = nil, old = nil,
-	ny_checked = 0, ny_cached = nil, ny_skip_until = 0,
-	_warm_reg = false,
+LOGO = {
+	tex = nil, path = nil, want = nil, err = nil,
+	failed = false, tried_at = 0, old = nil,
+	ny_at = 0, ny_val = nil, ny_lib = nil, ny_skip = 0,
+	safe = nil, sig = nil, sname = nil,
+	_warm = false, _logged = false,
 }
 
-function logo_frame()
-	local ok, fc = pcall(imgui.GetFrameCount)
-	return (ok and type(fc) == 'number') and fc or 0
-end
-
-function logo_probe(path)
+function LOGO.probe(path)
 	local f = io.open(path, 'rb')
 	if not f then return nil end
 	local head = f:read(8) or ''
 	local size = f:seek('end') or 0
 	f:close()
-	return { png = (head == '\137PNG\r\n\26\n'), sig = size .. ':' .. head }
+	return (head == '\137PNG\r\n\26\n'), (size .. ':' .. head)
 end
 
-function logo_is_png(path)
-	local p = logo_probe(path)
-	return p ~= nil and p.png == true
+function LOGO.create(path)
+	local ok, a, b = pcall(imgui.CreateTextureFromFile, path)
+	if ok and a ~= nil and type(a) ~= 'string' then return a end
+	return nil, (type(b) == 'string' and b) or (type(a) == 'string' and a) or 'unknown'
 end
 
-function logo_sig(path)
-	local p = logo_probe(path)
-	return p and p.sig or nil
-end
+function LOGO.load(path)
+	local png, sig = LOGO.probe(path)
+	if png == nil then return nil, 'Файл не найден' end
+	if not png then return nil, 'Файл повреждён (не PNG)' end
 
-function try_create_texture(path)
-	local ok, tex, terr = pcall(imgui.CreateTextureFromFile, path)
-	if ok and tex ~= nil and type(tex) ~= 'string' then return tex end
-	return nil, (type(terr) == 'string' and terr) or (type(tex) == 'string' and tex) or 'unknown'
-end
-
-function logo_temp_copy(path, sig)
-	local temp = os.getenv('TEMP') or os.getenv('TMP')
-	if not temp then return nil end
-	local sname = 'helper'
-	pcall(function()
-		local s = thisScript()
-		sname = tostring(s.thisScriptName or s.name or 'helper')
-	end)
-	sname = sname:gsub('[^%w%.%-]', '')
-	local tag = (path:match('[^/\\]+$') or 'logo.png'):gsub('%.png$', ''):gsub('[^%w%.%-]', '')
-	local safe = temp .. '/ah_' .. tag .. '_' .. sname .. '.png'
-	if LOGO.safe ~= safe or LOGO.sig ~= sig or not doesFileExist(safe) then
-		local copied = pcall(function()
-			local f = assert(io.open(path, 'rb'))
-			local d = assert(f:read('*a'))
-			f:close()
-			local g = assert(io.open(safe, 'wb'))
-			assert(g:write(d))
-			g:close()
-		end)
-		if not copied then return nil end
-		LOGO.safe, LOGO.sig = safe, sig
-	end
-	return doesFileExist(safe) and safe or nil
-end
-
-function logo_load(path)
-	local probe = logo_probe(path)
-	if not probe then return nil, 'Файл не найден' end
-	if not probe.png then return nil, 'Файл повреждён (не PNG)' end
-
-	local tex, err = try_create_texture(path)
-	if tex then return tex end
-	local last_err = err
+	local t, err = LOGO.create(path)
+	if t then return t end
 
 	local alt = path:gsub('/', '\\')
 	if alt ~= path then
-		tex, err = try_create_texture(alt)
-		if tex then return tex end
-		last_err = err
+		t, err = LOGO.create(alt)
+		if t then return t end
 	end
 
-	local safe = logo_temp_copy(path, probe.sig)
-	if safe then
-		tex, err = try_create_texture(safe)
-		if tex then return tex end
-		last_err = err
+	local temp = os.getenv('TEMP') or os.getenv('TMP')
+	if not temp then return nil, tostring(err or 'unknown') end
+	if not LOGO.sname then
+		local ok, n = pcall(function()
+			local s = thisScript()
+			return tostring(s.thisScriptName or s.name or 'helper')
+		end)
+		LOGO.sname = (ok and n or 'helper'):gsub('[^%w%.%-]', '')
 	end
-	return nil, tostring(last_err or 'unknown')
+	local tag = (path:match('[^/\\]+$') or 'logo.png'):gsub('%.png$', ''):gsub('[^%w%.%-]', '')
+	local safe = temp .. '/ah_' .. tag .. '_' .. LOGO.sname .. '.png'
+	if LOGO.safe ~= safe or LOGO.sig ~= sig or not doesFileExist(safe) then
+		local copied = pcall(function()
+			local f = assert(io.open(path, 'rb'))
+			local d = assert(f:read('*a')); f:close()
+			local g = assert(io.open(safe, 'wb'))
+			assert(g:write(d)); g:close()
+		end)
+		if copied then LOGO.safe, LOGO.sig = safe, sig end
+	end
+	if doesFileExist(safe) then
+		local t2, e2 = LOGO.create(safe)
+		if t2 then return t2 end
+		err = e2
+	end
+	return nil, tostring(err or 'unknown')
 end
 
-function ny_logo_path()
-	if settings.ui.ny_logo == false then return nil end
-	if type(ny_active) ~= 'function' or not ny_active() then return nil end
-	local p = config_dir .. '/Resourse/ny_logo.png'
-	local probe = logo_probe(p)
-	if not probe or not probe.png then return nil end
-	return p
-end
-
-function ny_pick()
+function LOGO.pick()
 	local now = os.time()
-	if LOGO.ny_checked > 0 and now - LOGO.ny_checked < 5 then return LOGO.ny_cached end
-	LOGO.ny_checked = now
-	LOGO.ny_cached = nil
-	if now >= (LOGO.ny_skip_until or 0) then
-		local ok, p = pcall(ny_logo_path)
-		if ok and type(p) == 'string' and p ~= '' then LOGO.ny_cached = p end
+	local lib = MODULE.NewYear
+	if LOGO.ny_val == nil or LOGO.ny_lib ~= lib or (now - LOGO.ny_at) >= 3 then
+		LOGO.ny_at, LOGO.ny_lib = now, lib
+		local want = false
+		local ny = settings.ny
+		if ny and ny.logo ~= false and ny.mode ~= 'off' then
+			if ny.mode == 'on' then
+				want = true
+			elseif lib and type(lib.logo_wanted) == 'function' then
+				local ok, r = pcall(lib.logo_wanted)
+				want = ok and r == true
+			else
+				local d = os.date('*t')
+				want = (d.month == 12 and d.day >= 20) or (d.month == 1 and d.day <= 8)
+			end
+		end
+		LOGO.ny_val = want
 	end
-	return LOGO.ny_cached
+	if not LOGO.ny_val or now < LOGO.ny_skip then return nil end
+	return config_dir .. '/Resourse/ny_logo.png'
 end
 
-function logo_release_pending()
-	local old = LOGO.old
-	if not old then return end
-	if logo_frame() <= old.frame then return end
-	if type(imgui.DestroyTexture) == 'function' then pcall(imgui.DestroyTexture, old.tex) end
-	LOGO.old = nil
-end
+function LOGO.ensure()
+	local okf, fc = pcall(imgui.GetFrameCount)
+	local frame = (okf and type(fc) == 'number') and fc or 0
+	if LOGO.old and frame > LOGO.old.frame then
+		if type(imgui.DestroyTexture) == 'function' then pcall(imgui.DestroyTexture, LOGO.old.tex) end
+		LOGO.old = nil
+	end
 
-function ensure_helper_logo()
-	logo_release_pending()
 	local main = config_dir .. '/Resourse/logo.png'
-	local want = ny_pick() or main
-
+	local want = LOGO.pick() or main
+	LOGO.want = want
 	if LOGO.tex and LOGO.path == want then return true end
-	if LOGO.tex then
-		if LOGO.old then return true end
-		LOGO.old = { tex = LOGO.tex, frame = logo_frame() }
-		LOGO.tex, LOGO.path, LOGO.safe, LOGO.sig = nil, nil, nil, nil
-		LOGO.failed, LOGO.err = false, nil
-	end
 
 	local now = os.time()
 	if LOGO.failed and (now - LOGO.tried_at) < 2 then return false end
 	LOGO.tried_at = now
 
-	local tex, err = logo_load(want)
-	if not tex and want ~= main then
-		LOGO.ny_skip_until = now + 60
-		LOGO.ny_checked = 0
-		print('не удалось создать новогодний логотип: ' .. tostring(err))
-		want = main
-		tex, err = logo_load(want)
+	if LOGO.tex then
+		if LOGO.old and type(imgui.DestroyTexture) == 'function' then
+			pcall(imgui.DestroyTexture, LOGO.old.tex)
+		end
+		LOGO.old = { tex = LOGO.tex, frame = frame }
+		LOGO.tex, LOGO.path, LOGO.safe, LOGO.sig = nil, nil, nil, nil
 	end
 
-	if tex then
-		LOGO.tex, LOGO.path, LOGO.failed, LOGO.err = tex, want, false, nil
+	local t, err = LOGO.load(want)
+	if not t and want ~= main then
+		LOGO.ny_skip = now + 60
+		LOGO.ny_at = 0
+		want, LOGO.want = main, main
+		t, err = LOGO.load(main)
+	end
+	if t then
+		LOGO.tex, LOGO.path, LOGO.failed, LOGO.err = t, want, false, nil
 		return true
 	end
 	LOGO.failed, LOGO.err = true, err
 	return false
 end
 
-function logo_release_all()
+function LOGO.free()
 	local destroy = imgui.DestroyTexture
 	if type(destroy) == 'function' then
 		if LOGO.tex then pcall(destroy, LOGO.tex) end
-		if LOGO.old and LOGO.old.tex then pcall(destroy, LOGO.old.tex) end
+		if LOGO.old then pcall(destroy, LOGO.old.tex) end
 	end
-	LOGO.tex, LOGO.old, LOGO.path = nil, nil, nil
+	LOGO.tex, LOGO.old, LOGO.path, LOGO.want = nil, nil, nil, nil
 end
 
-function logo_prewarm()
-	if LOGO._warm_reg then return end
-	LOGO._warm_reg = true
-	local tries = 0
+function LOGO.warm()
+	if LOGO._warm then return end
+	LOGO._warm = true
+	local n = 0
 	imgui.OnFrame(function()
-		if LOGO.tex then return false end
-		tries = tries + 1
-		return tries <= 600
-	end, function()
-		pcall(ensure_helper_logo)
+		n = n + 1
+		return n <= 900
+	end, function(player)
+		if player ~= nil then
+			pcall(function() player.HideCursor = true end)
+		end
+		pcall(LOGO.ensure)
 	end)
 end
 
-function draw_helper_logo(w, h, child_id)
-	if ensure_helper_logo() then
+function LOGO.draw(w, h, child_id)
+	if LOGO.ensure() then
 		if pcall(imgui.Image, LOGO.tex, imgui.ImVec2(w, h)) then return end
-		if not LOGO.old then
-			LOGO.old = { tex = LOGO.tex, frame = logo_frame() }
-		end
+		LOGO.old = LOGO.old or { tex = LOGO.tex, frame = 0 }
 		LOGO.tex, LOGO.path = nil, nil
 		LOGO.failed, LOGO.err = true, 'Ошибка отрисовки'
-	else
-		if not LOGO._err_logged and LOGO.err then
-			LOGO._err_logged = true
-			print('не удалось создать логотип: ' .. tostring(LOGO.err))
-		end
+	elseif not LOGO._logged and LOGO.err then
+		LOGO._logged = true
+		print('не удалось создать логотип: ' .. tostring(LOGO.err))
 	end
 	if imgui.BeginChild(child_id or '##logo_fail', imgui.ImVec2(w, h), true) then
 		imgui.NewLine()
@@ -10168,15 +10484,14 @@ function draw_helper_logo(w, h, child_id)
 		if imgui.IsItemClicked() then openLink('https://github.com/GreenTechYT/arizona-helper-unlimited/tree/main/Resourse') end
 		imgui.Spacing()
 		if imgui.CenterButton(fa.ARROWS_ROTATE .. u8' Повторить') then
-			LOGO.failed, LOGO.tex = false, nil
-			LOGO.ny_checked, LOGO.ny_skip_until = 0, 0
-			LOGO._err_logged = false
+			LOGO.failed, LOGO.tex, LOGO.path, LOGO.want = false, nil, nil, nil
+			LOGO.ny_at, LOGO.ny_skip, LOGO._logged = 0, 0, false
 		end
 		imgui.EndChild()
 	end
 end
 
-logo_prewarm()
+LOGO.warm()
 ---------------------------------------------[ EVENTS ]---------------------------------------------
 function emulationCEF(str)
 	local bs = raknetNewBitStream()
@@ -12319,9 +12634,6 @@ local function dep_quick_replies()
 	end
 	return modules.departament.data.dep_quick_replies
 end
-local function dep_quick_replies_save()
-	save_module('departament')
-end
 
 local function hash_password(s)
 	local h1, h2 = 5381, 52711
@@ -12331,265 +12643,6 @@ local function hash_password(s)
 		h2 = (h2 * 31 + c) % 4294967296
 	end
 	return string.format('%08x%08x', h1, h2)
-end
-local function dep_quick_replies_editor()
-	imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-	MODULE.Departament.popup_pos_applied = MODULE.Departament.popup_pos_applied or {}
-	if imgui.BeginPopupModal(fa.COMMENTS .. u8' Быстрые ответы', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
-		MODULE.Departament.popup_pos_applied['qr'] = true
-		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
-			imgui.CloseCurrentPopup()
-		end
-		change_dpi()
-		local dpi = settings.ui.dpi
-		local st = imgui.GetStyle()
-		local replies = dep_quick_replies()
-		if #replies == 0 then
-			imgui.TextDisabled(u8'У вас нет настроенных быстрых ответов.')
-			imgui.TextDisabled(u8'Добавьте свой через кнопку "Добавить".')
-		else
-			if imgui.BeginChild('##quick_replies_list', imgui.ImVec2(470 * dpi, 250 * dpi), true) then
-				local max_x = imgui.GetWindowContentRegionMax().x
-				local btns_w = imgui.CalcTextSize(fa.PEN_TO_SQUARE).x + imgui.CalcTextSize(fa.TRASH_CAN).x + 4 * st.FramePadding.x + st.ItemSpacing.x
-				local row_w = math.max(120 * dpi, max_x - btns_w - st.ItemSpacing.x)
-				for i, reply in ipairs(replies) do
-					local name_u8, name_tr = fit_u8(reply.name, math.max(60 * dpi, row_w * 0.35))
-					local name_w = imgui.CalcTextSize(name_u8).x
-					local dash_w = imgui.CalcTextSize(' - ').x
-					local text_u8, text_tr = fit_u8(reply.text, math.max(40 * dpi, row_w - name_w - dash_w))
-					imgui.Text(name_u8)
-					if name_tr and imgui.IsItemHovered() then imgui.SetTooltip(u8(reply.name)) end
-					imgui.SameLine()
-					imgui.TextDisabled(' - ' .. text_u8)
-					if text_tr and imgui.IsItemHovered() then imgui.SetTooltip(u8(reply.text)) end
-					imgui.SameLine()
-					imgui.SetCursorPosX(max_x - btns_w)
-					if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##qr_edit_' .. i) then
-						imgui.StrCopy(MODULE.Departament.quick_reply_name, u8(reply.name))
-						imgui.StrCopy(MODULE.Departament.quick_reply, u8(reply.text))
-						imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование ответа##qr_edit_' .. i)
-					end
-					imgui.SameLine()
-					if imgui.SmallButton(fa.TRASH_CAN .. '##qr_del_' .. i) then
-						imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Удаление ответа##qr_del_' .. i)
-					end
-					imgui.Separator()
-					if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование ответа##qr_edit_' .. i, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
-						change_dpi()
-						imgui.Text(fa.SIGNATURE .. u8' Название:')
-						imgui.PushItemWidth(280 * dpi)
-						imgui.InputText('##qr_edit_name', MODULE.Departament.quick_reply_name, 64)
-						imgui.Text(fa.COMMENTS .. u8' Текст ответа:')
-						imgui.InputText('##qr_edit_text', MODULE.Departament.quick_reply, 256)
-						imgui.PopItemWidth()
-						imgui.Separator()
-						if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена', imgui.ImVec2(135 * dpi, 25 * dpi)) then imgui.CloseCurrentPopup() end
-						imgui.SameLine()
-						if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить', imgui.ImVec2(135 * dpi, 25 * dpi)) then
-							reply.name = u8:decode(ffi.string(MODULE.Departament.quick_reply_name))
-							reply.text = u8:decode(ffi.string(MODULE.Departament.quick_reply))
-							dep_quick_replies_save()
-							imgui.CloseCurrentPopup()
-						end
-						imgui.End()
-					end
-					if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Удаление ответа##qr_del_' .. i, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
-						change_dpi()
-						imgui.Text(u8('Удалить ответ "') .. u8(reply.name) .. u8('"?'))
-						imgui.Separator()
-						if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена', imgui.ImVec2(135 * dpi, 25 * dpi)) then imgui.CloseCurrentPopup() end
-						imgui.SameLine()
-						if imgui.Button(fa.TRASH_CAN .. u8' Удалить', imgui.ImVec2(135 * dpi, 25 * dpi)) then
-							table.remove(replies, i)
-							dep_quick_replies_save()
-							imgui.CloseCurrentPopup()
-						end
-						imgui.End()
-					end
-				end
-			imgui.EndChild()
-			end
-		end
-		imgui.Separator()
-		local _off = not MODULE.Departament.checkbox.show_brackets[0]
-		if _off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)); imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
-		if imgui.Checkbox(u8'Включить отображение [] в тегах организаций##dep_show_brackets', MODULE.Departament.checkbox.show_brackets) then
-			modules.departament.data.show_brackets = MODULE.Departament.checkbox.show_brackets[0]
-			save_module('departament')
-		end
-		if _off then imgui.PopStyleColor(2) end
-		imgui.Separator()
-		if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
-			imgui.CloseCurrentPopup()
-		end
-		imgui.SameLine()
-		if imgui.Button(fa.CIRCLE_PLUS .. u8' Добавить', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * dpi)) then
-			imgui.OpenPopup(fa.CIRCLE_PLUS .. u8' Новый быстрый ответ')
-		end
-		if imgui.BeginPopupModal(fa.CIRCLE_PLUS .. u8' Новый быстрый ответ', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
-			change_dpi()
-			imgui.Text(fa.SIGNATURE .. u8' Название:')
-			imgui.PushItemWidth(280 * dpi)
-			imgui.InputTextWithHint('##qr_new_name', u8'Например: Принято', MODULE.Departament.quick_reply_name, 64)
-			imgui.Text(fa.COMMENTS .. u8' Текст ответа:')
-			imgui.InputTextWithHint('##qr_new_text', u8'Например: 10-4', MODULE.Departament.quick_reply, 256)
-			imgui.PopItemWidth()
-			imgui.Separator()
-			if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена', imgui.ImVec2(135 * dpi, 25 * dpi)) then imgui.CloseCurrentPopup() end
-			imgui.SameLine()
-			if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить', imgui.ImVec2(135 * dpi, 25 * dpi)) then
-				local n = u8:decode(ffi.string(MODULE.Departament.quick_reply_name))
-				local t = u8:decode(ffi.string(MODULE.Departament.quick_reply))
-				if n ~= '' and t ~= '' then
-					table.insert(replies, {name = n, text = t})
-					dep_quick_replies_save()
-					imgui.CloseCurrentPopup()
-				end
-			end
-			imgui.PopFont()
-			imgui.End()
-		end
-		imgui.PopFont()
-		imgui.End()
-	end
-end
-
-do
-	local NY_SEEDS = nil
-	local NY_CORNERS = nil
-
-	local function ny_seeds()
-		if NY_SEEDS then return NY_SEEDS end
-		NY_SEEDS = {}
-		local rnd = 987654321
-		local function nxt()
-			rnd = (rnd * 1103515245 + 12345) % 2147483648
-			return rnd / 2147483648
-		end
-		for i = 1, 40 do
-			NY_SEEDS[i] = {
-				x = nxt(), y = nxt(),
-				sp = 0.030 + nxt() * 0.070,
-				r = 0.9 + nxt() * 1.3,
-				ph = nxt() * 6.283,
-				amp = 0.005 + nxt() * 0.016,
-			}
-		end
-		return NY_SEEDS
-	end
-
-	local NY_ACTIVE_AT, NY_ACTIVE_VAL = nil, false
-	function ny_active()
-		local m = settings.ui.newyear
-		if m == 'off' then return false end
-		if m == 'on' then return true end
-		local now = os.time()
-		if NY_ACTIVE_AT and now - NY_ACTIVE_AT < 30 then return NY_ACTIVE_VAL end
-		NY_ACTIVE_AT = now
-		local t = os.date('*t')
-		NY_ACTIVE_VAL = (t.month == 12 and t.day >= 20) or (t.month == 1 and t.day <= 8)
-		return NY_ACTIVE_VAL
-	end
-
-	local NY_DARK = {
-		{1.00, 0.32, 0.32}, {1.00, 0.80, 0.26}, {0.36, 0.90, 0.46},
-		{0.42, 0.80, 1.00}, {0.86, 0.52, 1.00},
-	}
-	local NY_LIGHT = {
-		{0.76, 0.10, 0.10}, {0.66, 0.44, 0.00}, {0.04, 0.46, 0.19},
-		{0.07, 0.40, 0.74}, {0.46, 0.16, 0.66},
-	}
-
-	local function ny_corners(im)
-		if NY_CORNERS then return NY_CORNERS end
-		local f = im.ImDrawFlags
-		if type(f) == 'table' and tonumber(f.RoundCornersAll) then
-			NY_CORNERS = tonumber(f.RoundCornersAll)
-		else
-			local c = im.ImDrawCornerFlags
-			NY_CORNERS = (type(c) == 'table' and tonumber(c.All)) or 15
-		end
-		return NY_CORNERS
-	end
-
-	local function ny_edge(x0, y0, w, h, t)
-		local d = t * 2 * (w + h)
-		if d < w then return x0 + d, y0 end
-		d = d - w
-		if d < h then return x0 + w, y0 + d end
-		d = d - h
-		if d < w then return x0 + w - d, y0 + h end
-		d = d - w
-		return x0, y0 + h - d
-	end
-
-	local function ny_decorate(im, name, wp, ws, dpi)
-		local dl = im.GetForegroundDrawList()
-		if not dl then return end
-		local st = im.GetStyle()
-		local light = (settings.ui.theme == 2)
-		local t = im.GetTime()
-		local hash = 0
-		for i = 1, #name do hash = (hash + name:byte(i) * i) % 997 end
-
-		if settings.ui.ny_snow ~= false and type(dl.PushClipRect) == 'function' then
-			local seeds = ny_seeds()
-			local cnt = math.max(10, math.min(#seeds, math.floor((ws.x * ws.y) / (11000 * dpi * dpi))))
-			local a = light and 0.30 or 0.38
-			local c1 = im.GetColorU32Vec4(im.ImVec4(1, 1, 1, a))
-			local c2 = im.GetColorU32Vec4(im.ImVec4(1, 1, 1, a * 0.5))
-			dl:PushClipRect(im.ImVec2(wp.x, wp.y), im.ImVec2(wp.x + ws.x, wp.y + ws.y), true)
-			for i = 1, cnt do
-				local s = seeds[(i + hash) % #seeds + 1]
-				local fy = (s.y + t * s.sp) % 1.0
-				local fx = (s.x + s.amp * math.sin(t * 0.7 + s.ph)) % 1.0
-				dl:AddCircleFilled(im.ImVec2(wp.x + fx * ws.x, wp.y + fy * ws.y),
-					s.r * dpi, (i % 3 == 0) and c2 or c1, 6)
-			end
-			dl:PopClipRect()
-		end
-
-		if settings.ui.ny_garland ~= false then
-			local off = 5 * dpi
-			local gx, gy = wp.x - off, wp.y - off
-			local gw, gh = ws.x + off * 2, ws.y + off * 2
-			local wr = light and 0.28 or 0.58
-			dl:AddRect(im.ImVec2(gx, gy), im.ImVec2(gx + gw, gy + gh),
-				im.GetColorU32Vec4(im.ImVec4(wr * 0.7, wr, wr * 0.7, 0.55)),
-				st.WindowRounding + off, ny_corners(im), math.max(1, dpi))
-			local pal = light and NY_LIGHT or NY_DARK
-			local n = math.max(10, math.min(24, math.floor((2 * (gw + gh)) / (36 * dpi))))
-			local r = 2.5 * dpi
-			for i = 0, n - 1 do
-				local px, py = ny_edge(gx, gy, gw, gh, i / n)
-				local c = pal[(i % #pal) + 1]
-				local b = 0.40 + 0.60 * (0.5 + 0.5 * math.sin(t * 2.2 + i * 0.8))
-				dl:AddCircleFilled(im.ImVec2(px, py), r * 2.1,
-					im.GetColorU32Vec4(im.ImVec4(c[1], c[2], c[3], 0.12 * b)), 8)
-				dl:AddCircleFilled(im.ImVec2(px, py), r,
-					im.GetColorU32Vec4(im.ImVec4(c[1] * b, c[2] * b, c[3] * b, 1)), 8)
-			end
-		end
-	end
-
-	if type(imgui) == 'table' and type(imgui.Begin) == 'function' and not _G.__ah_ny_wrapped then
-		_G.__ah_ny_wrapped = true
-		local orig_begin = imgui.Begin
-		imgui.Begin = function(name, ...)
-			local visible = orig_begin(name, ...)
-			if visible and ny_active() then
-				pcall(function()
-					local nm = tostring(name or '')
-					if nm:find('##ahm_notify', 1, true) then return end
-					local dpi = tonumber(settings.ui.dpi) or 1
-					local wp, ws = imgui.GetWindowPos(), imgui.GetWindowSize()
-					if ws.x < 180 * dpi or ws.y < 90 * dpi then return end
-					ny_decorate(imgui, nm, wp, ws, dpi)
-				end)
-			end
-			return visible
-		end
-	end
 end
 
 imgui.OnFrame(
@@ -13022,7 +13075,7 @@ imgui.OnFrame(
 		change_dpi()
 		if imgui.BeginTabBar(u8'Привет!') then
 			if imgui.BeginTabItem(fa.HOUSE..u8' Главное меню') then
-				draw_helper_logo(589 * settings.ui.dpi, 161 * settings.ui.dpi, '##logo_main')
+				LOGO.draw(589 * settings.ui.dpi, 161 * settings.ui.dpi, '##logo_main')
 				if imgui.BeginChild('##2', imgui.ImVec2(589 * settings.ui.dpi, 169 * settings.ui.dpi), true) then
 					if not modules.player or not modules.player.data then
 						imgui.CenterTextDisabled(u8'Данные игрока не загружены')
@@ -13236,12 +13289,21 @@ imgui.OnFrame(
 								p_data.fraction_rank_number = MODULE.Main.slider.rank[0]
 								p_data._rank_str = nil
 								save_module('player')
-								if old_rank_number < 9 and p_data.fraction_rank_number >= 9 then
-									sampAddChatMessage("[" .. CHAT_PREFIX .. "] {ffffff}Поскольку вы стали " .. (p_data.fraction_rank_number == 10 and 'лидером' or 'заместителем') .. ", нужно перезагрузить хелпер для применения доп.функций. Перезагрузка...", message_color)
-									reload_script = true
-									thisScript():reload()
-								end
 								imgui.CloseCurrentPopup()
+								if old_rank_number < 9 and p_data.fraction_rank_number >= 9 then
+									local role = (p_data.fraction_rank_number == 10) and 'лидером' or 'заместителем'
+									net_toast('Вы стали ' .. role .. '. Хелпер будет перезагружен для активации всех возможностей.', {
+										tone = 'ok', title = 'Повышение ранга', icon = 'CROWN', ttl = 10, sound = true,
+									})
+									MODULE.Main.Window[0] = false
+									lua_thread.create(function()
+										wait(3000)
+										_G.__ah_silent_boot = true
+										_G.__ah_planned_reload = true
+										reload_script = true
+										thisScript():reload()
+									end)
+								end
 							end
 							imgui.PopFont()
 							imgui.EndPopup()
@@ -13301,6 +13363,89 @@ imgui.OnFrame(
 				if imgui.BeginTabBar('Список всех команд') then
 					if imgui.BeginTabItem(fa.BARS..u8' Стандартные команды ') then
 						local gray_col = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+						local function cc_buf(b, n)
+							if not b then return '' end
+							return (ffi.string(b, n):match('^[^%z]*') or '')
+						end
+						local function cc_dirty()
+							local e = MODULE.CustomCmdEdit
+							local s = e and e.snap
+							if not s then return false end
+							if cc_buf(e.input_cmd, 256) ~= s.cmd then return true end
+							if cc_buf(e.input_description, 256) ~= s.desc then return true end
+							if cc_buf(e.input_text, 8192) ~= s.text then return true end
+							if e.ComboTags[0] ~= s.combo then return true end
+							local w = tonumber(e.waiting_slider and e.waiting_slider[0]) or 2
+							if math.abs(w - s.wait) > 0.01 then return true end
+							return false
+						end
+						local function cc_snapshot()
+							local e = MODULE.CustomCmdEdit
+							e.snap = {
+								cmd = cc_buf(e.input_cmd, 256),
+								desc = cc_buf(e.input_description, 256),
+								text = cc_buf(e.input_text, 8192),
+								combo = e.ComboTags[0],
+								wait = tonumber(e.waiting_slider and e.waiting_slider[0]) or 2,
+							}
+							e.warn_open = false
+							e.warn_err = nil
+						end
+						local function cc_restore()
+							local e = MODULE.CustomCmdEdit
+							local s = e.snap
+							if not s then return end
+							imgui.StrCopy(e.input_cmd, s.cmd)
+							imgui.StrCopy(e.input_description, s.desc)
+							imgui.StrCopy(e.input_text, s.text)
+							e.ComboTags[0] = s.combo
+							if e.waiting_slider then e.waiting_slider[0] = s.wait end
+						end
+						local function cc_apply_save()
+							local e = MODULE.CustomCmdEdit
+							local it = modules.custom_commands.data[e.index or 0]
+							if not it then return 'notfound' end
+							local new_cmd = cc_buf(e.input_cmd, 256)
+							if new_cmd:find('[^%w_]') or new_cmd == '' then return 'invalid' end
+							local old_cmd = e.original_cmd or it.cmd
+							new_cmd = u8:decode(new_cmd)
+							local text_value = cc_buf(e.input_text, 8192)
+							local has_id = text_value:find('{id}', 1, true)
+							local has_arg = text_value:find('{arg}', 1, true)
+							local has_number = text_value:find('{number}', 1, true)
+							local new_arg = ''
+							if e.ComboTags[0] == 4 or (has_id and has_number and has_arg) then new_arg = '{id} {number} {arg}'
+							elseif e.ComboTags[0] == 3 or (has_id and has_arg) then new_arg = '{id} {arg}'
+							elseif e.ComboTags[0] == 2 or (has_id and not has_arg and not has_number) then new_arg = '{id}'
+							elseif e.ComboTags[0] == 1 or (has_arg and not has_id) then new_arg = '{arg}'
+							else new_arg = '' end
+							it.arg = new_arg
+							it.cmd = new_cmd
+							it.description = u8:decode(cc_buf(e.input_description, 256))
+							it.text = u8:decode(text_value):gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n', '&')
+							it.waiting = string.format('%.1f', e.waiting_slider and e.waiting_slider[0] or 2)
+							it.bind = e.change_bind or "[]"
+							save_module('custom_commands')
+							custom_cmd_cache = {}
+							unregister_chat_cmd_name(old_cmd)
+							if old_cmd ~= new_cmd then unregister_chat_cmd_name(new_cmd) end
+							if it.enable then register_custom_command(e.key) end
+							if not IS_MOBILE and hotkey_ok then
+								if old_cmd ~= new_cmd then removeHotkeyForCommand(old_cmd) end
+								createHotkeyForCommand(it)
+							end
+							local sig_text = ''
+							if new_arg == '{arg}' then sig_text = ' [аргумент]'
+							elseif new_arg == '{id}' then sig_text = ' [ID игрока]'
+							elseif new_arg == '{id} {arg}' then sig_text = ' [ID игрока] [аргумент]'
+							elseif new_arg == '{id} {number} {arg}' then sig_text = ' [ID игрока] [число] [аргумент]' end
+							if e.key == 'afind' then
+								net_toast('Используйте ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' [ID игрока]{ffffff}. Остановка - ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' stop', { tone = 'info', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS' })
+							end
+							notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. u8(new_cmd) .. sig_text .. ' {ffffff}успешно сохранена!', message_color)
+							e.original_cmd = new_cmd
+							return 'ok'
+						end
 						imgui.PushItemWidth(-1)
 						imgui.InputTextWithHint('##cmd_search_standard', u8'Поиск команд...', MODULE.Main.cmd_search, 128)
 						imgui.PopItemWidth()
@@ -13496,6 +13641,7 @@ imgui.OnFrame(
 										local w = tonumber(item.waiting) or 2
 										MODULE.CustomCmdEdit.waiting_slider = imgui.new.float(w)
 										MODULE.CustomCmdEdit.orig_waiting = w
+										cc_snapshot()
 										imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование стандартной команды ' .. fa.PEN_TO_SQUARE .. '##cc_edit_popup_' .. index)
 									end
 									if imgui.IsItemHovered() then imgui.SetTooltip(u8("Изменение команды /" .. (item.cmd or ''))) end
@@ -13625,17 +13771,17 @@ imgui.OnFrame(
 									elseif is_sobes then
 										imgui.SameLine()
 										if imgui.SmallButton(fa.GEAR .. '##cc_sobes_set_' .. index) then
-											init_sobes_editor()
-											imgui.OpenPopup(fa.GEAR .. u8' Настройки /sob ' .. fa.GEAR .. '##cc_sobes_settings_popup')
+											MODULE.SobesEditor = MODULE.SobesEditor or {}
+											MODULE.SobesEditor.want_open = true
 										end
-										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Вопросы и отказы собеседования')) end
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8('Вопросы, отказы и основные тексты собеседования')) end
 									elseif is_dep then
 										imgui.SameLine()
 										if imgui.SmallButton(fa.GEAR .. '##cc_dep_set_' .. index) then
-											imgui.OpenPopup(fa.COMMENTS .. u8' Быстрые ответы')
+											MODULE.Departament.QR = MODULE.Departament.QR or {}
+											MODULE.Departament.QR.want_open = true
 										end
 										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Быстрые ответы рации департамента') end
-										dep_quick_replies_editor()
 									elseif is_cam then
 										imgui.SameLine()
 										if imgui.SmallButton(fa.GEAR .. '##cc_cam_set_' .. index) then
@@ -13687,7 +13833,18 @@ imgui.OnFrame(
 											imgui.InputTextMultiline("##cc_input_text", edit.input_text, 8192, imgui.ImVec2(579 * settings.ui.dpi, 173 * settings.ui.dpi), imgui.InputTextFlags.CallbackAlways + imgui.InputTextFlags.CallbackCompletion, TextEditCallback)
 										end
 										imgui.EndChild()
-										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##cc_cancel', imgui.ImVec2(btn_w, btn_h)) then imgui.CloseCurrentPopup() end
+										local cc_close = false
+										if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##cc_cancel', imgui.ImVec2(btn_w, btn_h)) then
+											if cc_dirty() then
+												edit.warn_want = true
+											else
+												edit.snap = nil
+												cc_close = true
+											end
+										end
+										if imgui.IsItemHovered() and cc_dirty() then
+											imgui.SetTooltip(su8'Есть несохранённые изменения - будет показано предупреждение.')
+										end
 										imgui.SameLine()
 									if imgui.Button(fa.CLOCK .. u8' Задержка##cc_wait', imgui.ImVec2(btn_w, btn_h)) then imgui.OpenPopup(fa.CLOCK .. u8' Задержка (в секундах) ' .. fa.CLOCK .. '##cc_' .. index) end
 									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -13703,35 +13860,87 @@ imgui.OnFrame(
 										imgui.SameLine()
 										if imgui.Button(fa.TAGS .. u8' Теги##cc_tags_' .. index, imgui.ImVec2(btn_w, btn_h)) then imgui.OpenPopup(fa.TAGS .. u8' Теги для использования в биндере ' .. fa.TAGS .. '##cc_tags_' .. index) end
 										imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-										if imgui.BeginPopupModal(fa.TAGS .. u8' Теги для использования в биндере ' .. fa.TAGS .. '##cc_tags_' .. index, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
-											if imgui.BeginChild("cc_taglist", imgui.ImVec2(589 * settings.ui.dpi, 361 * settings.ui.dpi), true) then
-												imgui.Columns(3, "cc_tags_columns", true)
-												imgui.Text(u8"Тег"); imgui.NextColumn(); imgui.Text(u8"Описание тега"); imgui.NextColumn(); imgui.Text(u8"Результат использования тега"); imgui.NextColumn()
-												imgui.Columns(1); imgui.Separator()
-												imgui.BulletText(u8("Биндер")); imgui.Separator()
-												imgui.Columns(3, "cc_tags_columns", true)
-												if imgui.Selectable("{pause}") then insert_to_cursor("{pause}", edit.input_text); imgui.CloseCurrentPopup() end
-												imgui.NextColumn(); imgui.Text(u8('Поставить команду на паузу')); imgui.NextColumn(); imgui.Text(u8('Менюшка паузы команды')); imgui.NextColumn()
-												imgui.Columns(1); imgui.Columns(3, "cc_tags_columns", true)
-												if imgui.Selectable("{wait(5000)}") then insert_to_cursor("{wait(5000)}", edit.input_text); imgui.CloseCurrentPopup() end
-												imgui.NextColumn(); imgui.Text(u8('Доп.кастомная задержка')); imgui.NextColumn(); imgui.Text(u8('Вместо 5000 любое время в МС')); imgui.NextColumn()
+										imgui.SetNextWindowSize(imgui.ImVec2(600 * settings.ui.dpi, 430 * settings.ui.dpi), imgui.Cond.Always)
+										if imgui.BeginPopupModal(fa.TAGS .. u8' Теги для использования в биндере ' .. fa.TAGS .. '##cc_tags_' .. index, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+											local tdpi = settings.ui.dpi
+											local tst = imgui.GetStyle()
+											if not MODULE.Binder.tag_search_buf then MODULE.Binder.tag_search_buf = imgui.new.char[64]('') end
+											imgui.PushItemWidth(-1)
+											imgui.InputTextWithHint('##cc_tag_search_' .. index, su8'Поиск тега по названию или описанию...', MODULE.Binder.tag_search_buf, 64)
+											imgui.PopItemWidth()
+											local tq = u8:decode(ffi.string(MODULE.Binder.tag_search_buf)):gsub('^%s+', ''):gsub('%s+$', ''):lower()
+											local function tag_hit(key, desc)
+												if tq == '' then return true end
+												return key:lower():find(tq, 1, true) ~= nil or tostring(desc or ''):lower():find(tq, 1, true) ~= nil
+											end
+											local COLS = 'cc_tags_columns'
+											local function tcols()
+												imgui.Columns(3, COLS, false)
+												imgui.SetColumnWidth(0, 160 * tdpi)
+												imgui.SetColumnWidth(1, 230 * tdpi)
+												imgui.SetColumnWidth(2, 189 * tdpi)
+											end
+											local function trow(key, desc, result, on_pick)
+												tcols()
+												if imgui.Selectable(key) then on_pick() end
+												imgui.NextColumn()
+												imgui.Text(u8(desc))
+												imgui.NextColumn()
+												imgui.Text(result)
+												imgui.NextColumn()
 												imgui.Columns(1)
+											end
+											imgui.Separator()
+											local btn_h = 25 * tdpi
+											local list_h = math.max(120 * tdpi, imgui.GetContentRegionAvail().y - btn_h - tst.ItemSpacing.y * 2 - 1)
+											if imgui.BeginChild("cc_taglist", imgui.ImVec2(589 * tdpi, list_h), true) then
+												tcols()
+												imgui.Text(u8"Тег"); imgui.NextColumn()
+												imgui.Text(u8"Описание тега"); imgui.NextColumn()
+												imgui.Text(u8"Результат использования тега"); imgui.NextColumn()
+												imgui.Columns(1)
+												imgui.Separator()
+												local shown = 0
+												if tag_hit('{pause}', 'Поставить команду на паузу') or tag_hit('{wait(5000)}', 'Доп.кастомная задержка') then
+													imgui.BulletText(u8("Биндер")); imgui.Separator()
+												end
+												if tag_hit('{pause}', 'Поставить команду на паузу') then
+													shown = shown + 1
+													trow('{pause}', 'Поставить команду на паузу', u8'Менюшка паузы команды', function()
+														insert_to_cursor("{pause}", edit.input_text); imgui.CloseCurrentPopup()
+													end)
+												end
+												if tag_hit('{wait(5000)}', 'Доп.кастомная задержка') then
+													shown = shown + 1
+													trow('{wait(5000)}', 'Доп.кастомная задержка', u8'Вместо 5000 любое время в МС', function()
+														insert_to_cursor("{wait(5000)}", edit.input_text); imgui.CloseCurrentPopup()
+													end)
+												end
 												local last_category = nil
 												local tag_examples = get_binder_tag_examples()
 												for _, tag in ipairs(MODULE.Binder.tags) do
-													if binder_tag_visible(tag) then
-														if tag.category ~= last_category then imgui.Columns(1); imgui.Separator(); imgui.BulletText(u8(tag.category)); imgui.Separator(); imgui.Columns(3, "cc_tags_columns", true); last_category = tag.category end
-														if imgui.Selectable("{" .. tag.key .. "}") then insert_to_cursor("{" .. tag.key .. "}", edit.input_text); imgui.CloseCurrentPopup() end
-														imgui.NextColumn(); imgui.Text(u8(tag.description)); imgui.NextColumn()
-														local example = tag_examples[tag.key] or ''
-														imgui.Text(example); imgui.NextColumn()
+													if binder_tag_visible(tag) and tag_hit(tag.key, tag.description) then
+														if tag.category ~= last_category then
+															imgui.Columns(1); imgui.Separator()
+															imgui.BulletText(u8(tag.category)); imgui.Separator()
+															last_category = tag.category
+														end
+														shown = shown + 1
+														local key = '{' .. tag.key .. '}'
+														trow(key, tag.description, tag_examples[tag.key] or '', function()
+															insert_to_cursor(key, edit.input_text); imgui.CloseCurrentPopup()
+														end)
 													end
+												end
+												if shown == 0 then
+													imgui.NewLine()
+													imgui.CenterTextDisabled(su8'По запросу ничего не найдено.')
 												end
 												imgui.Columns(1)
 											end
 											imgui.EndChild()
 											imgui.Separator()
-											if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cc_tags_close', imgui.ImVec2(imgui.GetMiddleButtonX(1), 0)) then imgui.CloseCurrentPopup() end
+											if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cc_tags_close', imgui.ImVec2(-1, btn_h)) then imgui.CloseCurrentPopup() end
 											imgui.EndPopup()
 										end
 										if not IS_MOBILE then
@@ -13813,55 +14022,14 @@ imgui.OnFrame(
 										end
 										imgui.SameLine()
 										if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##cc_save', imgui.ImVec2(btn_w, btn_h)) then
-											local new_cmd = ffi.string(edit.input_cmd)
-											if new_cmd:find("[^%w_]") or new_cmd == '' then
+											local res = cc_apply_save()
+											if res == 'ok' then
+												edit.snap = nil
+												cc_close = true
+											elseif res == 'invalid' then
 												imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Ошибка сохранения команды ' .. fa.TRIANGLE_EXCLAMATION .. '##cc')
 											else
-												local old_cmd = edit.original_cmd or item.cmd
-												new_cmd = u8:decode(new_cmd)
-												local text_value = ffi.string(edit.input_text)
-												local has_id = text_value:find("{id}") or text_value:find("%{id%}")
-												local has_arg = text_value:find("{arg}") or text_value:find("%{arg%}")
-												local has_number = text_value:find("{number}") or text_value:find("%{number%}")
-												local new_arg = ''
-												if edit.ComboTags[0] == 4 or (has_id and has_number and has_arg) then 
-													new_arg = '{id} {number} {arg}'
-												elseif edit.ComboTags[0] == 3 or (has_id and has_arg) then 
-													new_arg = '{id} {arg}'
-												elseif edit.ComboTags[0] == 2 or (has_id and not has_arg and not has_number) then 
-													new_arg = '{id}'
-												elseif edit.ComboTags[0] == 1 or (has_arg and not has_id) then 
-													new_arg = '{arg}'
-												elseif edit.ComboTags[0] == 0 or (not has_id and not has_arg and not has_number) then 
-													new_arg = ''
-												end
-												item.arg = new_arg
-												item.cmd = new_cmd
-												item.description = u8:decode(ffi.string(edit.input_description))
-												item.text = u8:decode(text_value):gsub('\n', '&')
-												item.waiting = string.format('%.1f', edit.waiting_slider[0])
-												item.bind = edit.change_bind or "[]"
-												save_module('custom_commands')
-												custom_cmd_cache = {}
-												unregister_chat_cmd_name(old_cmd)
-												if old_cmd ~= new_cmd then unregister_chat_cmd_name(new_cmd) end
-												if item.enable then
-													register_custom_command(edit.key)
-												end
-												if not IS_MOBILE and hotkey_ok then
-													if old_cmd ~= new_cmd then removeHotkeyForCommand(old_cmd) end
-													createHotkeyForCommand(item)
-												end
-												local sig_text = ''
-												if new_arg == '{arg}' then sig_text = ' [аргумент]'
-												elseif new_arg == '{id}' then sig_text = ' [ID игрока]'
-												elseif new_arg == '{id} {arg}' then sig_text = ' [ID игрока] [аргумент]'
-												elseif new_arg == '{id} {number} {arg}' then sig_text = ' [ID игрока] [число] [аргумент]' end
-												if edit.key == 'afind' then
-													net_toast('Используйте ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' [ID игрока]{ffffff}. Остановка - ' .. message_color_hex .. '/' .. u8(new_cmd) .. ' stop', { tone = 'info', title = 'Авто-поиск', icon = 'MAGNIFYING_GLASS' })
-												end
-												notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. u8(new_cmd) .. sig_text .. ' {ffffff}успешно сохранена!', message_color)
-												imgui.CloseCurrentPopup()
+												net_toast('Редактируемая команда не найдена. Закройте окно и откройте её заново.', { tone = 'err', title = 'Команды', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 											end
 										end
 										imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -13872,7 +14040,71 @@ imgui.OnFrame(
 											if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cc_error_close', imgui.ImVec2(400 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 											imgui.EndPopup()
 										end
+										local cc_warn_id = fa.TRIANGLE_EXCLAMATION .. u8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##cc_warn_' .. index
+										if edit.warn_want and not edit.warn_open then
+											edit.warn_want = false
+											edit.warn_open = true
+											edit.warn_err = nil
+											imgui.OpenPopup(cc_warn_id)
+										end
+										imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+										if imgui.BeginPopupModal(cc_warn_id, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+											change_dpi()
+											local wname = cc_buf(edit.input_cmd, 256)
+											if wname == '' then wname = tostring(edit.original_cmd or '') end
+											imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), '%s', fa.TRIANGLE_EXCLAMATION .. u8' Команда изменена и не сохранена.')
+											imgui.Text('%s', u8(wname ~= '' and ('/' .. wname) or 'Команда'))
+											imgui.TextDisabled('%s', su8'Сохраните изменения или закройте окно без сохранения.')
+											if edit.warn_err then
+												imgui.TextColored(imgui.ImVec4(1.0, 0.35, 0.35, 1.0), '%s', su8(edit.warn_err))
+											end
+											imgui.Separator()
+											local wbw = imgui.GetMiddleButtonX(2)
+											if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##cc_warn_close' .. index, imgui.ImVec2(wbw, btn_h)) then
+												cc_restore()
+												edit.snap = nil
+												cc_close = true
+												imgui.CloseCurrentPopup()
+											end
+											if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть редактор без сохранения - правки будут отменены.') end
+											imgui.SameLine()
+											imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+											imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+											imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+											imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+											if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##cc_warn_save' .. index, imgui.ImVec2(wbw, btn_h)) then
+												imgui.PopStyleColor(4)
+												local res = cc_apply_save()
+												if res == 'ok' then
+													edit.snap = nil
+													cc_close = true
+													imgui.CloseCurrentPopup()
+												elseif res == 'invalid' then
+													edit.warn_err = 'В имени команды допустимы только латиница, цифры и _.'
+												else
+													edit.warn_err = 'Команда не найдена. Закройте окно и откройте её заново.'
+												end
+											else
+												imgui.PopStyleColor(4)
+											end
+											imgui.PopFont()
+											imgui.EndPopup()
+										else
+											edit.warn_open = false
+										end
+										if cc_close then
+											edit.snap = nil
+											edit.warn_want, edit.warn_open, edit.warn_err = false, false, nil
+											imgui.CloseCurrentPopup()
+										end
 										imgui.EndPopup()
+									else
+										local e = MODULE.CustomCmdEdit
+										if e.index == index and e.snap and cc_dirty() then
+											e.warn_want = true
+											e.warn_open = false
+											imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование стандартной команды ' .. fa.PEN_TO_SQUARE .. '##cc_edit_popup_' .. index)
+										end
 									end
 									imgui.Columns(1)
 									imgui.Separator()
@@ -14035,31 +14267,54 @@ imgui.OnFrame(
 							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /wanteds ' .. fa.GEAR .. '##cc_wanteds_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
 								change_dpi()
 								if MODULE.WantedsSettings and MODULE.WantedsSettings.period_slider then
-									imgui.PushItemWidth(300 * settings.ui.dpi)
-									local _off = not MODULE.WantedsSettings.auto_update[0]
-									if _off then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)); imgui.PushStyleColor(imgui.Col.CheckMark, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
+									local wdpi = settings.ui.dpi
+									local ww = 360 * wdpi
+									local wgray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+									imgui.Dummy(imgui.ImVec2(ww, 0))
+									local auto_on = MODULE.WantedsSettings.auto_update[0] == true
+									if not auto_on then
+										imgui.PushStyleColor(imgui.Col.Text, wgray)
+										imgui.PushStyleColor(imgui.Col.CheckMark, wgray)
+									end
 									imgui.Checkbox(u8' Включить авто-обновление##wanteds_set_auto', MODULE.WantedsSettings.auto_update)
-									if _off then imgui.PopStyleColor(2) end
+									if not auto_on then imgui.PopStyleColor(2) end
 									if imgui.IsItemHovered() then
-										imgui.SetTooltip(u8('Автоматически обновлять список преступников\nкаждые N секунд.\n(сканирование занимает до 7 команд по 1с)'))
+										imgui.SetTooltip(u8'Автоматически обновлять список преступников\nкаждые N секунд.\n(сканирование занимает до 7 команд по 1с)')
 									end
 									imgui.Separator()
-									if MODULE.WantedsSettings.auto_update[0] then
-										imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. u8(' Интервал авто-обновления (с):'))
-										if imgui.IsItemHovered() then
-											imgui.SetTooltip(u8('Как часто сканировать список /wanted.\nМинимум 10с, т.к. сканирование занимает до 7 команд по 1с.'))
-										end
-										imgui.SliderInt('##wanteds_set_period', MODULE.WantedsSettings.period_slider, 10, 60)
-										local secs = MODULE.WantedsSettings.period_slider[0]
-										imgui.TextDisabled(u8('Следующее обновление через ' .. secs .. ' сек после старта.'))
+									imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. u8' Интервал авто-обновления (с):')
+									if imgui.IsItemHovered() then
+										imgui.SetTooltip(u8'Как часто сканировать список /wanted.\nМинимум 10с, т.к. сканирование занимает до 7 команд по 1с.')
+									end
+									if not auto_on then
+										imgui.PushStyleColor(imgui.Col.Text, wgray)
+										imgui.PushStyleColor(imgui.Col.SliderGrab, wgray)
+										imgui.PushStyleColor(imgui.Col.FrameBg, imgui.ImVec4(0.10, 0.10, 0.12, 0.6))
+									end
+									imgui.PushItemWidth(ww)
+									local wbefore = MODULE.WantedsSettings.period_slider[0]
+									if imgui.SliderInt('##wanteds_set_period', MODULE.WantedsSettings.period_slider, 10, 60) then
+										if not auto_on then MODULE.WantedsSettings.period_slider[0] = wbefore end
 									end
 									imgui.PopItemWidth()
+									if not auto_on then
+										imgui.PopStyleColor(3)
+										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Сначала включите авто-обновление.') end
+									end
+									imgui.PushTextWrapPos(imgui.GetCursorPosX() + ww)
+									if auto_on then
+										imgui.TextDisabled(u8('Следующее обновление через ' .. MODULE.WantedsSettings.period_slider[0] .. ' сек после старта.'))
+									else
+										imgui.TextDisabled(u8'Авто-обновление выключено: список обновляется вручную кнопкой в окне /wanteds.')
+									end
+									imgui.PopTextWrapPos()
 									imgui.Separator()
-									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##wanteds_set_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
+									local wb = imgui.GetMiddleButtonX(2)
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##wanteds_set_cancel', imgui.ImVec2(wb, 25 * wdpi)) then
 										imgui.CloseCurrentPopup()
 									end
 									imgui.SameLine()
-									if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##wanteds_set_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), 25 * settings.ui.dpi)) then
+									if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##wanteds_set_save', imgui.ImVec2(wb, 25 * wdpi)) then
 										settings.mj.auto_update_wanteds = MODULE.WantedsSettings.auto_update[0]
 										settings.mj.wanted_update_period = MODULE.WantedsSettings.period_slider[0]
 										save_settings()
@@ -14242,167 +14497,6 @@ imgui.OnFrame(
 								imgui.EndPopup()
 							end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-							local dpi = settings.ui.dpi
-							local sob_cfg_w = math.min(600 * dpi, sizeX - 40 * dpi)
-							local sob_cfg_h = math.min(425 * dpi, sizeY - 70 * dpi)
-							imgui.SetNextWindowSize(imgui.ImVec2(sob_cfg_w, sob_cfg_h), imgui.Cond.Always)
-							if imgui.BeginPopupModal(fa.GEAR .. u8' Настройки /sob ' .. fa.GEAR .. '##cc_sobes_settings_popup', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
-								change_dpi()
-								ensure_sobes_defaults()
-								local ed = MODULE.SobesEditor
-								if not ed then init_sobes_editor(); ed = MODULE.SobesEditor end
-								ed.sel = ed.sel or {}
-								ed.main_rows = ed.main_rows or {}
-								local st = imgui.GetStyle()
-								local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
-								local frame_h = imgui.GetFrameHeight()
-								local line_h = imgui.GetTextLineHeightWithSpacing()
-								local sep_h = 1 + st.ItemSpacing.y
-								local btn_h = 25 * dpi
-								local footer_h = sep_h + btn_h + sep_h + btn_h + (st.ItemSpacing.y * 2)
-								ed.tab = ed.tab or 'questions'
-								if imgui.BeginTabBar('##sobes_cfg_tabs') then
-									if imgui.BeginTabItem(fa.CIRCLE_QUESTION .. u8' Вопросы##sobes_tab_q') then ed.tab = 'questions'; imgui.EndTabItem() end
-									if imgui.BeginTabItem(fa.CIRCLE_XMARK .. u8' Отказы##sobes_tab_r') then ed.tab = 'refusals'; imgui.EndTabItem() end
-									if imgui.BeginTabItem(fa.BOOKMARK .. u8' Основное##sobes_tab_m') then ed.tab = 'main'; imgui.EndTabItem() end
-									imgui.EndTabBar()
-								end
-								imgui.Separator()
-								local body_h = math.max(90 * dpi, imgui.GetContentRegionAvail().y - footer_h)
-								local tool_h = 22 * dpi + st.ItemSpacing.y
-								local list_h = math.max(60 * dpi, body_h - tool_h)
-								local list_w = 220 * dpi
-								local text_h = math.min(140 * dpi, math.max(60 * dpi, body_h - 3 * line_h - 2 * frame_h))
-								local function render_master(kind)
-									local rows = (kind == 'main') and ed.main_rows or (ed[kind] or {})
-									local sel = ed.sel[kind] or 0
-									if sel > #rows then sel = #rows; ed.sel[kind] = sel end
-									local row_sel = sel > 0 and rows[sel] or nil
-									imgui.BeginGroup()
-									local half_w = (list_w - st.ItemSpacing.x) / 2
-									if imgui.Button(fa.CIRCLE_PLUS .. u8' Добавить##sob_add_' .. kind, imgui.ImVec2(half_w, 22 * dpi)) then
-										local label = kind == 'questions' and 'Новый вопрос' or (kind == 'refusals' and 'Новый отказ' or 'Новый пункт')
-										local row = { label = imgui.new.char[128](u8(label)), text = imgui.new.char[1024](u8('')), cd = 3 }
-										if kind == 'main' then row.key = nil end
-										table.insert(rows, row)
-										ed.sel[kind] = #rows
-										sel = #rows
-										row_sel = row
-									end
-									imgui.SameLine()
-									local can_del = row_sel ~= nil and (kind ~= 'main' or row_sel.key == nil)
-									if not can_del then
-										imgui.PushStyleColor(imgui.Col.Text, gray)
-										imgui.PushStyleColor(imgui.Col.Button, gray)
-									end
-									if imgui.Button(fa.TRASH_CAN .. u8' Удалить##sob_del_' .. kind, imgui.ImVec2(half_w, 22 * dpi)) then
-										if can_del then
-											table.remove(rows, sel)
-											ed.sel[kind] = math.min(sel, #rows)
-											sel = ed.sel[kind]
-											row_sel = sel > 0 and rows[sel] or nil
-										end
-									end
-									if not can_del then imgui.PopStyleColor(2) end
-									if imgui.BeginChild('##sobes_list_' .. kind, imgui.ImVec2(list_w, list_h), true) then
-										if #rows == 0 then imgui.TextDisabled(u8'Список пуст') end
-										for i, row in ipairs(rows) do
-											local preview = u8:decode(ffi.string(row.label)):gsub('^%s+', ''):gsub('%s+$', '')
-											if preview == '' then preview = '(без названия)' end
-											if imgui.Selectable(u8(preview) .. '##sob_row_' .. kind .. '_' .. i, sel == i) then
-												ed.sel[kind] = i
-												sel = i
-												row_sel = row
-											end
-											if imgui.IsItemHovered() then imgui.SetTooltip(u8(preview)) end
-										end
-									end
-									imgui.EndChild()
-									imgui.EndGroup()
-									imgui.SameLine()
-									imgui.BeginGroup()
-									if row_sel then
-										imgui.Text(fa.TAG .. u8' Название (подпись кнопки):')
-										imgui.PushItemWidth(-1)
-										imgui.InputText('##sob_edit_label_' .. kind, row_sel.label, 128)
-										imgui.PopItemWidth()
-										imgui.Text(fa.FILE_LINES .. u8' Текст в чат:')
-										imgui.PushItemWidth(-1)
-										imgui.InputTextMultiline('##sob_edit_text_' .. kind, row_sel.text, 1024, imgui.ImVec2(-1, text_h))
-										imgui.TextDisabled(u8'Можно использовать теги: {fraction_tag}, {my_ru_nick} и др.')
-										imgui.PopItemWidth()
-										imgui.Text(fa.CLOCK .. u8' КД после этого пункта (сек):')
-										if not ed.cd_slider then ed.cd_slider = imgui.new.float(3) end
-										local cd_key = kind .. ':' .. sel
-										if ed.cd_for ~= cd_key then
-											ed.cd_for = cd_key
-											ed.cd_slider[0] = tonumber(row_sel.cd) or 3
-										end
-										imgui.PushItemWidth(-1)
-										if imgui.SliderFloat('##sob_edit_cd_' .. kind, ed.cd_slider, 0, 15, '%.1f') then
-											row_sel.cd = ed.cd_slider[0]
-										end
-										imgui.PopItemWidth()
-										if imgui.IsItemHovered() then imgui.SetTooltip(u8'Пауза перед следующим сообщением после этого пункта.') end
-									else
-										imgui.NewLine()
-										imgui.PushStyleColor(imgui.Col.Text, gray)
-										imgui.TextWrapped(u8'Выберите пункт из списка слева или добавьте новый.')
-										imgui.PopStyleColor()
-									end
-									imgui.EndGroup()
-								end
-								render_master(ed.tab)
-								imgui.Separator()
-								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##sobes_cfg_cancel', imgui.ImVec2(imgui.GetMiddleButtonX(2), btn_h)) then
-									imgui.CloseCurrentPopup()
-								end
-								imgui.SameLine()
-								if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##sobes_cfg_save', imgui.ImVec2(imgui.GetMiddleButtonX(2), btn_h)) then
-									local qd = modules.sobes.data
-									qd.sobes_quick_replies = qd.sobes_quick_replies or {}
-									qd.sobes_quick_replies.questions = sobes_editor_read(ed.questions)
-									qd.sobes_quick_replies.refusals = sobes_editor_read(ed.refusals)
-									local function join_lines(buf)
-										local txt = u8:decode(ffi.string(buf)):gsub('\r\n', '\n'):gsub('\r', '\n')
-										local ls = {}
-										for line in txt:gmatch('[^\n]+') do
-											line = line:gsub('^%s+', ''):gsub('%s+$', '')
-											if line ~= '' then table.insert(ls, line) end
-										end
-										return table.concat(ls, '\n')
-									end
-									local m = qd.sobes_quick_replies.main or {}
-									qd.sobes_quick_replies.main = m
-									local mr = ed.main_rows or {}
-									if mr[1] then m.docs = join_lines(mr[1].text); m.docs_label = u8:decode(ffi.string(mr[1].label)); m.docs_cd = tonumber(mr[1].cd) or 3 end
-									if mr[2] then m.about = join_lines(mr[2].text); m.about_label = u8:decode(ffi.string(mr[2].label)); m.about_cd = tonumber(mr[2].cd) or 3 end
-									if mr[3] then m.start_text = join_lines(mr[3].text); m.start_label = u8:decode(ffi.string(mr[3].label)); m.start_cd = tonumber(mr[3].cd) or 1.5 end
-									if mr[4] then m.passed_text = join_lines(mr[4].text); m.passed_label = u8:decode(ffi.string(mr[4].label)); m.passed_cd = tonumber(mr[4].cd) or 1 end
-									if mr[5] then m.invite_text = join_lines(mr[5].text); m.invite_label = u8:decode(ffi.string(mr[5].label)); m.invite_cd = tonumber(mr[5].cd) or 1 end
-									local items = {}
-									for i = 6, #mr do
-										table.insert(items, { label = u8:decode(ffi.string(mr[i].label)), text = join_lines(mr[i].text), cd = tonumber(mr[i].cd) or 3 })
-									end
-									m.items = items
-									qd.cleared_docs = (m.docs == '')
-									qd.cleared_about = (m.about == '')
-									qd.cleared_questions = (#qd.sobes_quick_replies.questions == 0)
-									qd.cleared_refusals = (#qd.sobes_quick_replies.refusals == 0)
-									qd.initialized = true
-									save_module('sobes')
-									notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Настройки собеседования сохранены.', message_color)
-									imgui.CloseCurrentPopup()
-								end
-								imgui.Separator()
-								if imgui.Button((fa.ARROWS_ROTATE or fa.CIRCLE_INFO) .. u8' Сбросить к стандартным', imgui.ImVec2(-1, btn_h)) then
-									sobes_editor_reset_all()
-									init_sobes_editor()
-								end
-								imgui.PopFont()
-								imgui.EndPopup()
-							end
-							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							local cam_w = math.min(360 * settings.ui.dpi, sizeX - 40 * settings.ui.dpi)
 							local cam_h = math.min(425 * settings.ui.dpi, sizeY - 70 * settings.ui.dpi)
 							imgui.SetNextWindowSize(imgui.ImVec2(cam_w, cam_h), imgui.Cond.Always)
@@ -14478,11 +14572,100 @@ imgui.OnFrame(
 							end
 							return nil
 						end
+						local function binder_buf(b, n)
+							if not b then return '' end
+							return (ffi.string(b, n):match('^[^%z]*') or '')
+						end
+						local function binder_snap(popup_id)
+							local d = MODULE.Binder.data
+							d.snap = {
+								id = popup_id,
+								desc = binder_buf(MODULE.Binder.input_description, 256),
+								cmd = binder_buf(MODULE.Binder.input_cmd, 256),
+								text = binder_buf(MODULE.Binder.input_text, 8192),
+								combo = MODULE.Binder.ComboTags[0],
+								wait = tonumber(MODULE.Binder.waiting_slider and MODULE.Binder.waiting_slider[0]) or 2,
+							}
+						end
+						local function binder_dirty()
+							local d = MODULE.Binder.data
+							local s = d and d.snap
+							if not s then return false end
+							if binder_buf(MODULE.Binder.input_description, 256) ~= s.desc then return true end
+							if binder_buf(MODULE.Binder.input_cmd, 256) ~= s.cmd then return true end
+							if binder_buf(MODULE.Binder.input_text, 8192) ~= s.text then return true end
+							if MODULE.Binder.ComboTags[0] ~= s.combo then return true end
+							local w = tonumber(MODULE.Binder.waiting_slider and MODULE.Binder.waiting_slider[0]) or 2
+							if math.abs(w - s.wait) > 0.01 then return true end
+							return false
+						end
+						local function binder_apply_save()
+							local d = MODULE.Binder.data
+							local cmd = ffi.string(MODULE.Binder.input_cmd)
+							local desc = ffi.string(MODULE.Binder.input_description)
+							local text_value = ffi.string(MODULE.Binder.input_text)
+							if cmd:find('[^%w_]') or cmd == '' or desc == '' or text_value == '' then
+								return 'invalid'
+							end
+							local has_id = text_value:find('{id}')
+							local has_arg = text_value:find('{arg}')
+							local has_number = text_value:find('{number}')
+							local new_arg = ''
+							if has_number or MODULE.Binder.ComboTags[0] == 4 then new_arg = '{id} {number} {arg}'
+							elseif (has_id and has_arg) or MODULE.Binder.ComboTags[0] == 3 then new_arg = '{id} {arg}'
+							elseif has_id or MODULE.Binder.ComboTags[0] == 2 then new_arg = '{id}'
+							elseif has_arg or MODULE.Binder.ComboTags[0] == 1 then new_arg = '{arg}'
+							else new_arg = '' end
+							local new_command = u8:decode(cmd)
+							local target = resolve_target(cmd_array)
+							if not target then return 'notfound' end
+							local old_name = target.cmd or ''
+							local stored_text = u8:decode(text_value):gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n', '&')
+							local w = tonumber(MODULE.Binder.waiting_slider and MODULE.Binder.waiting_slider[0]) or tonumber(target.waiting) or 2
+							if w < 0.3 then w = 0.3 elseif w > 10 then w = 10 end
+							target.cmd = new_command
+							target.arg = new_arg
+							target.description = u8:decode(desc)
+							target.text = stored_text
+							target.bind = d.change_bind or target.bind or "[]"
+							target.waiting = w
+							save_module('commands')
+							if old_name ~= '' and old_name ~= 'afind' then pcall(sampUnregisterChatCommand, old_name) end
+							if new_command ~= old_name and new_command ~= 'afind' then pcall(sampUnregisterChatCommand, new_command) end
+							if target.enable ~= false then
+								register_command(target.cmd, target.arg, target.text, w)
+							end
+							d.change_cmd = new_command
+							d.change_arg = new_arg
+							d.change_waiting = w
+							d.change_text = stored_text:gsub('&', '\n')
+							d.change_is_new = false
+							if not IS_MOBILE and hotkey_ok then
+								if old_name ~= '' and old_name ~= new_command then
+									local oldHk = hotkeys[old_name .. "HotKey"]
+									if oldHk then
+										pcall(function() oldHk:UnRegister() end)
+										hotkeys[old_name .. "HotKey"] = nil
+									end
+								end
+								createHotkeyForCommand(target)
+							end
+							local sig = ''
+							if new_arg == '{arg}' then sig = ' [аргумент]'
+							elseif new_arg == '{id}' then sig = ' [ID игрока]'
+							elseif new_arg == '{id} {arg}' then sig = ' [ID игрока] [аргумент]'
+							elseif new_arg == '{id} {number} {arg}' then sig = ' [ID игрока] [число] [аргумент]' end
+							notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. sig .. ' {ffffff}сохранена.', message_color)
+							return 'ok'
+						end
 						local function render_binder_editor(popup_id)
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							imgui.SetNextWindowSize(imgui.ImVec2(600 * settings.ui.dpi, 425 * settings.ui.dpi), imgui.Cond.FirstUseEver)
 							if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. u8' Редактирование команды ' .. fa.PEN_TO_SQUARE .. popup_id, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 								change_dpi()
+								local d = MODULE.Binder.data
+								local close_editor = false
+								if not d.snap or d.snap.id ~= popup_id then binder_snap(popup_id) end
 								local stb = imgui.GetStyle()
 								local btn_count = IS_MOBILE and 4 or 5
 								local btn_w = (imgui.GetContentRegionAvail().x - (btn_count - 1) * stb.ItemSpacing.x) / btn_count
@@ -14525,15 +14708,14 @@ imgui.OnFrame(
 								end
 
 								if imgui.Button(fa.CIRCLE_XMARK .. u8' Отмена##binder_cancel' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then
-									local d = MODULE.Binder.data
-									if d.change_is_new then
-										local idx = tonumber(d.change_index)
-										if idx and cmd_array[idx] and (cmd_array[idx].cmd or '') == '' then
-											table.remove(cmd_array, idx)
-										end
-										d.change_is_new = false
+									if binder_dirty() then
+										d.warn_want = true
+									else
+										close_editor = true
 									end
-									imgui.CloseCurrentPopup()
+								end
+								if imgui.IsItemHovered() and binder_dirty() then
+									imgui.SetTooltip(su8'Есть несохранённые изменения - будет показано предупреждение.')
 								end
 								imgui.SameLine()
 								if imgui.Button(fa.CLOCK .. u8' Задержка##binder_wait' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then imgui.OpenPopup(fa.CLOCK .. u8' Задержка (в секундах) ' .. fa.CLOCK .. '##binder_wait' .. popup_id) end
@@ -14678,70 +14860,13 @@ imgui.OnFrame(
 								end
 								imgui.SameLine()
 								if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##binder_save' .. popup_id, imgui.ImVec2(btn_w, btn_h)) then
-									local cmd = ffi.string(MODULE.Binder.input_cmd)
-									local desc = ffi.string(MODULE.Binder.input_description)
-									local text_value = ffi.string(MODULE.Binder.input_text)
-									local has_id = text_value:find("{id}"); local has_arg = text_value:find("{arg}"); local has_number = text_value:find("{number}")
-									if cmd:find("[^%w_]") or cmd == '' or desc == '' or text_value == '' then
+									local res = binder_apply_save()
+									if res == 'ok' then
+										close_editor = true
+									elseif res == 'invalid' then
 										imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Ошибка сохранения команды ' .. fa.TRIANGLE_EXCLAMATION .. '##binder_err' .. popup_id)
-									else
-										local new_arg = ''
-										if has_number or MODULE.Binder.ComboTags[0] == 4 then new_arg = '{id} {number} {arg}'
-										elseif (has_id and has_arg) or MODULE.Binder.ComboTags[0] == 3 then new_arg = '{id} {arg}'
-										elseif has_id or MODULE.Binder.ComboTags[0] == 2 then new_arg = '{id}'
-										elseif has_arg or MODULE.Binder.ComboTags[0] == 1 then new_arg = '{arg}'
-										else new_arg = '' end
-
-										local new_command = u8:decode(cmd)
-										local target = resolve_target(cmd_array)
-										if target then
-											local old_name = target.cmd or ''
-											local stored_text = u8:decode(text_value):gsub('\r\n', '\n'):gsub('\r', '\n'):gsub('\n', '&')
-											local w = tonumber(MODULE.Binder.waiting_slider and MODULE.Binder.waiting_slider[0]) or tonumber(target.waiting) or 2
-											if w < 0.3 then w = 0.3 elseif w > 10 then w = 10 end
-
-											target.cmd = new_command
-											target.arg = new_arg
-											target.description = u8:decode(desc)
-											target.text = stored_text
-											target.bind = MODULE.Binder.data.change_bind or target.bind or "[]"
-											target.waiting = w
-											save_module('commands')
-
-											if old_name ~= '' and old_name ~= 'afind' then pcall(sampUnregisterChatCommand, old_name) end
-											if new_command ~= old_name and new_command ~= 'afind' then pcall(sampUnregisterChatCommand, new_command) end
-											if target.enable ~= false then
-												register_command(target.cmd, target.arg, target.text, w)
-											end
-
-											local d = MODULE.Binder.data
-											d.change_cmd = new_command
-											d.change_arg = new_arg
-											d.change_waiting = w
-											d.change_text = stored_text:gsub('&', '\n')
-											d.change_is_new = false
-
-											if not IS_MOBILE and hotkey_ok then
-												if old_name ~= '' and old_name ~= new_command then
-													local oldHk = hotkeys[old_name .. "HotKey"]
-													if oldHk then
-														pcall(function() oldHk:UnRegister() end)
-														hotkeys[old_name .. "HotKey"] = nil
-													end
-												end
-												createHotkeyForCommand(target)
-											end
-
-											local sig = ''
-											if new_arg == '{arg}' then sig = ' [аргумент]'
-											elseif new_arg == '{id}' then sig = ' [ID игрока]'
-											elseif new_arg == '{id} {arg}' then sig = ' [ID игрока] [аргумент]'
-											elseif new_arg == '{id} {number} {arg}' then sig = ' [ID игрока] [число] [аргумент]' end
-											notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Команда ' .. message_color_hex .. '/' .. new_command .. sig .. ' {ffffff}сохранена.', message_color)
-											imgui.CloseCurrentPopup()
-										else
-											net_toast('Редактируемая команда не найдена. Закройте окно и откройте её заново.', { tone = 'err', title = 'Команды', icon = 'TRIANGLE_EXCLAMATION', sound = true })
-										end
+									elseif res == 'notfound' then
+										net_toast('Редактируемая команда не найдена. Закройте окно и откройте её заново.', { tone = 'err', title = 'Команды', icon = 'TRIANGLE_EXCLAMATION', sound = true })
 									end
 								end
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
@@ -14755,8 +14880,87 @@ imgui.OnFrame(
 									if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##binder_error_close' .. popup_id, imgui.ImVec2(400 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 									imgui.EndPopup()
 								end
+								local warn_id = fa.TRIANGLE_EXCLAMATION .. u8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##binder_warn' .. popup_id
+								if d.warn_want and not d.warn_open then
+									d.warn_want = false
+									d.warn_open = true
+									d.warn_err = nil
+									imgui.OpenPopup(warn_id)
+								end
+								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+								if imgui.BeginPopupModal(warn_id, nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+									change_dpi()
+									local wname = binder_buf(MODULE.Binder.input_cmd, 256)
+									if wname == '' then wname = tostring(d.change_cmd or '') end
+									imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1.0), '%s', fa.TRIANGLE_EXCLAMATION .. u8' Команда изменена и не сохранена.')
+									imgui.Text('%s', u8(wname ~= '' and ('/' .. wname) or 'Новая команда'))
+									imgui.TextDisabled('%s', su8'Сохраните изменения или закройте окно без сохранения.')
+									if d.warn_err then
+										imgui.TextColored(imgui.ImVec4(1.0, 0.35, 0.35, 1.0), '%s', su8(d.warn_err))
+									end
+									imgui.Separator()
+									local wbw = imgui.GetMiddleButtonX(2)
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##binder_warn_close' .. popup_id, imgui.ImVec2(wbw, btn_h)) then
+										if d.snap then
+											imgui.StrCopy(MODULE.Binder.input_description, d.snap.desc)
+											imgui.StrCopy(MODULE.Binder.input_cmd, d.snap.cmd)
+											imgui.StrCopy(MODULE.Binder.input_text, d.snap.text)
+											MODULE.Binder.ComboTags[0] = d.snap.combo
+											if MODULE.Binder.waiting_slider then MODULE.Binder.waiting_slider[0] = d.snap.wait end
+										end
+										close_editor = true
+										imgui.CloseCurrentPopup()
+									end
+									if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть редактор без сохранения - правки будут отменены.') end
+									imgui.SameLine()
+									imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+									imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+									imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+									imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+									if imgui.Button(fa.FLOPPY_DISK .. u8' Сохранить##binder_warn_save' .. popup_id, imgui.ImVec2(wbw, btn_h)) then
+										imgui.PopStyleColor(4)
+										local res = binder_apply_save()
+										if res == 'ok' then
+											close_editor = true
+											imgui.CloseCurrentPopup()
+										elseif res == 'invalid' then
+											d.warn_err = 'Заполните команду, описание и текст бинда. В имени команды допустимы только латиница, цифры и _'
+										elseif res == 'notfound' then
+											d.warn_err = 'Редактируемая команда не найдена. Закройте окно и откройте её заново.'
+										end
+									else
+										imgui.PopStyleColor(4)
+									end
+									imgui.PopFont()
+									imgui.EndPopup()
+								else
+									d.warn_open = false
+								end
+								if close_editor then
+									if d.change_is_new then
+										local idx = tonumber(d.change_index)
+										if idx and cmd_array[idx] and (cmd_array[idx].cmd or '') == '' then
+											table.remove(cmd_array, idx)
+										end
+										d.change_is_new = false
+									end
+									d.snap = nil
+									d.warn_want, d.warn_open, d.warn_err = false, false, nil
+									imgui.CloseCurrentPopup()
+								end
 								imgui.PopFont()
 								imgui.EndPopup()
+							else
+								local d = MODULE.Binder.data
+								if d and d.snap and d.snap.id == popup_id then
+									if binder_dirty() then
+										d.warn_want = true
+										d.warn_open = false
+										imgui.OpenPopup(fa.PEN_TO_SQUARE .. u8' Редактирование команды ' .. fa.PEN_TO_SQUARE .. popup_id)
+									else
+										d.snap = nil
+									end
+								end
 							end
 						end
 
@@ -15067,11 +15271,11 @@ imgui.OnFrame(
 					if imgui.BeginTabItem(fa.BARS..u8' RP-команды (9/10) ') then
 						if not modules.player or not modules.player.data then
 							if imgui.BeginChild('##no_data', imgui.ImVec2(589 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
-								imgui.CenterText(fa.TRIANGLE_EXCLAMATION .. u8" Внимание " .. fa.TRIANGLE_EXCLAMATION)
-								imgui.Separator()
-								imgui.CenterText(u8"Данные игрока не загружены!")
-								imgui.CenterText(u8"Дождитесь полной загрузки хелпера или перезайдите на сервер.")
-								imgui.Separator()
+								imgui.NewLine(); imgui.NewLine()
+								imgui.CenterTextDisabled(fa.HOURGLASS_HALF .. u8' Данные игрока не загружены.')
+								imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+								imgui.TextDisabled(su8'Дождитесь полной загрузки хелпера или перезайдите на сервер - список команд лидерского уровня откроется автоматически.')
+								imgui.PopTextWrapPos()
 								imgui.EndChild()
 							end
 						else
@@ -15080,11 +15284,11 @@ imgui.OnFrame(
 								render_cmds(true)
 							else
 								if imgui.BeginChild('##no_rank_access', imgui.ImVec2(589 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
-									imgui.CenterText(fa.TRIANGLE_EXCLAMATION .. u8" Внимание " .. fa.TRIANGLE_EXCLAMATION)
-									imgui.Separator()
-									imgui.CenterText(u8"У вас нет доступа к данным командам!")
-									imgui.CenterText(u8"Необходимо иметь 9 или 10 ранг, у вас же - " .. tostring(rank_number) .. u8" ранг!")
-									imgui.Separator()
+									imgui.NewLine(); imgui.NewLine()
+									imgui.CenterTextDisabled(fa.USER_SHIELD .. u8' Раздел доступен только с 9 ранга.')
+									imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+									imgui.TextDisabled(su8('Ваш текущий ранг: ' .. tostring(rank_number) .. '. Команды управления сотрудниками и лидерское фаст-меню откроются после повышения до 9 или 10 ранга.'))
+									imgui.PopTextWrapPos()
 									imgui.EndChild()
 								end
 							end
@@ -15121,11 +15325,20 @@ imgui.OnFrame(
 							save_module('piemenu')
 							return true
 						end
+						MODULE.FastMenuCustom = MODULE.FastMenuCustom or {
+							index = nil, menu = nil,
+							open_del = false, del_index = nil,
+						}
+						local fm_avail = imgui.GetContentRegionAvail().x
+						local fm_gap = imgui.GetStyle().ItemSpacing.x
+						local FM_COL_W = (fm_avail - 2 * fm_gap) / 3
+						local FM_COL_H = 338 * settings.ui.dpi
 						function render_fastmenu(name, use, hotkey_key, text, text2)
-							if imgui.BeginChild('##fastmenu'..name, imgui.ImVec2(193.3 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
+							if imgui.BeginChild('##fastmenu'..name, imgui.ImVec2(FM_COL_W, FM_COL_H), true) then
 								local st = imgui.GetStyle()
 								local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
-								imgui.CenterText(u8(name))
+								local head_icon = (name == 'Leader FastMenu') and (fa.CROWN or fa.USER) or (fa.USER or fa.COMPASS)
+								imgui.CenterText(head_icon .. u8(' ' .. name))
 								imgui.Separator()
 								imgui.CenterText(u8("Использование:"))
 								local rank_number = (modules.player and modules.player.data) and (modules.player.data.fraction_rank_number or 0) or 0
@@ -15176,96 +15389,239 @@ imgui.OnFrame(
 									imgui.PopStyleColor(4)
 									if imgui.IsItemHovered() then imgui.SetTooltip(u8'Доступно только для 9 или 10 ранга') end
 								end
+								local st0 = imgui.GetStyle()
+								local fm_win_w = 600 * settings.ui.dpi
+								local fm_win_h = 430 * settings.ui.dpi
+								local fm_btn_h = 25 * settings.ui.dpi
+								local fm_child_w = fm_win_w - 2 * st0.WindowPadding.x
+								local fm_child_h = fm_win_h - imgui.GetFrameHeight() - 2 * st0.WindowPadding.y - 2 * st0.ItemSpacing.y - 2 * fm_btn_h
+								local fm_pick_h = fm_win_h - imgui.GetFrameHeight() - 2 * st0.WindowPadding.y - 2 * st0.ItemSpacing.y - 1 - fm_btn_h
 								imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+								imgui.SetNextWindowSize(imgui.ImVec2(fm_win_w, fm_win_h), imgui.Cond.Always)
 								if imgui.BeginPopupModal(fa.COMPASS .. u8' Настройка команд в ' .. u8(name) .. ' ' .. fa.COMPASS .. "##" .. name, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
 									change_dpi()
-									if imgui.BeginChild('##fastmenu_configurige'..name, imgui.ImVec2(591 * settings.ui.dpi, 365 * settings.ui.dpi), true) then
-										local arr = (name == 'Leader FastMenu') and modules.commands.data.commands_manage.my or modules.commands.data.commands.my
-										imgui.Columns(4)
+									if imgui.BeginChild('##fastmenu_configurige'..name, imgui.ImVec2(fm_child_w, fm_child_h), true) then
+										local d = settings.ui.dpi
+										local st = imgui.GetStyle()
+										local list = FM.entries(name)
+										local COLID = '##fm_cols_' .. name
+										local function icon_bw(ic) return imgui.CalcTextSize(ic).x + 2 * st.FramePadding.x end
+										local order_w = icon_bw(fa.TRASH_CAN) + icon_bw(fa.ANGLE_UP) + icon_bw(fa.ANGLE_DOWN) + 2 * st.ItemSpacing.x
+										local inner_w = fm_child_w - 2 * st.WindowPadding.x
+										local col1 = 130 * d
+										local col2 = 125 * d
+										local col4 = order_w + 2 * st.ItemSpacing.x
+										local col3 = math.max(120 * d, inner_w - col1 - col2 - col4)
+										imgui.Columns(4, COLID, false)
 										imgui.CenterColumnText(u8"Нахождение в меню")
-										imgui.SetColumnWidth(-1, 135 * settings.ui.dpi)
+										imgui.SetColumnWidth(-1, col1)
 										imgui.NextColumn()
 										imgui.CenterColumnText(u8"Команда")
-										imgui.SetColumnWidth(-1, 130 * settings.ui.dpi)
+										imgui.SetColumnWidth(-1, col2)
 										imgui.NextColumn()
 										imgui.CenterColumnText(u8"Описание")
-										imgui.SetColumnWidth(-1, 255 * settings.ui.dpi)
+										imgui.SetColumnWidth(-1, col3)
 										imgui.NextColumn()
-										imgui.CenterColumnText(u8"Порядок")
-										imgui.SetColumnWidth(-1, 70 * settings.ui.dpi)
+										imgui.SetColumnWidth(-1, col4)
+										local hw = imgui.CalcTextSize(u8"Порядок").x
+										imgui.SetCursorPosX(imgui.GetColumnOffset() + imgui.GetColumnWidth() - hw - st.ItemSpacing.x)
+										imgui.Text(u8"Порядок")
 										imgui.Columns(1)
-										local visible = {}
-										for i, v in ipairs(arr) do
-											if v.arg == '{id}' then visible[#visible + 1] = i end
-										end
-										local move_up, move_down = nil, nil
-										if #visible == 0 then
-											imgui.Separator()
-											imgui.NewLine(); imgui.NewLine(); imgui.NewLine(); imgui.NewLine(); imgui.NewLine(); imgui.NewLine(); imgui.NewLine()
-											imgui.Separator()
-											imgui.CenterText(fa.CIRCLE_EXCLAMATION .. u8" Внимание " .. fa.CIRCLE_EXCLAMATION)
-											imgui.CenterText(u8("У вас нет RP команд, которые принимают и используют аргумент {id}"))
-											local list_name = (name == 'Leader FastMenu') and "'RP команды (9/10)'" or "'RP команды'"
-											imgui.CenterText(u8("Добавьте их в разделе 'Команды' - " .. list_name))
+										if #list == 0 then
+											imgui.Spacing(); imgui.Spacing(); imgui.Spacing()
+											imgui.CenterText(fa.CIRCLE_EXCLAMATION .. u8' Список пуст ' .. fa.CIRCLE_EXCLAMATION)
+											imgui.Spacing()
+											imgui.CenterTextDisabled(u8'Добавьте команды кнопкой «Добавить кастомную команду» внизу.')
+											imgui.CenterTextDisabled(u8'Или включите RP команды с аргументом {id} в разделе «Команды».')
+											imgui.Spacing()
 										else
-											for row, i in ipairs(visible) do
-												local value = arr[i]
+											local move_up, move_down, del_idx = nil, nil, nil
+											for i, e in ipairs(list) do
+												local is_cmd = (e.kind == 'cmd')
+												local c = is_cmd and FM.find(name, e.cmd) or nil
+												local cmd_txt = is_cmd and ('/' .. tostring(e.cmd or '')) or tostring(e.template or '')
+												local desc_txt = is_cmd and tostring(c and c.description or '') or tostring(e.label or '')
+												local en = (e.enable ~= false)
+												imgui.Columns(1)
 												imgui.Separator()
-												imgui.Columns(4)
-												local enabled = (value.in_fastmenu == true)
-												if not enabled then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
-												local btn = (enabled) and (fa.SQUARE_CHECK .. u8'  (есть)') or (fa.SQUARE .. u8'  (нету)')
-												if imgui.CenterColumnSmallButton(btn .. '##fm_toggle_' .. i, imgui.ImVec2(imgui.GetMiddleButtonX(5), 0)) then
-													value.in_fastmenu = not value.in_fastmenu
+												imgui.Columns(4, COLID, false)
+												if not en then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.6)) end
+												local tbtn = en and (fa.SQUARE_CHECK .. u8'  (есть)') or (fa.SQUARE .. u8'  (нету)')
+												if imgui.CenterColumnSmallButton(tbtn .. '##fm_toggle_' .. i, imgui.ImVec2(imgui.GetMiddleButtonX(5), 0)) then
+													e.enable = not en
+													if is_cmd and c then c.in_fastmenu = e.enable end
 													save_module('commands')
 												end
 												imgui.NextColumn()
-												if enabled then imgui.CenterColumnText('/' .. value.cmd)
-												else imgui.CenterColumnTextDisabled('/' .. value.cmd) end
+												local cu, ctr = fit_u8(cmd_txt, imgui.GetColumnWidth() - 10 * d)
+												if en then imgui.CenterColumnText(cu) else imgui.CenterColumnTextDisabled(cu) end
+												if ctr and imgui.IsItemHovered() then imgui.SetTooltip(su8(cmd_txt)) end
 												imgui.NextColumn()
-												if enabled then imgui.CenterColumnText(su8(value.description or ''))
-												else imgui.CenterColumnTextDisabled(su8(value.description or '')) end
+												local du, dtr = fit_u8(desc_txt, imgui.GetColumnWidth() - 10 * d)
+												if en then imgui.CenterColumnText(du) else imgui.CenterColumnTextDisabled(du) end
+												if dtr and imgui.IsItemHovered() then imgui.SetTooltip(su8(desc_txt)) end
 												imgui.NextColumn()
-												if row > 1 then
+												imgui.SetCursorPosX(imgui.GetColumnOffset() + imgui.GetColumnWidth() - order_w - st.ItemSpacing.x)
+												if FM.is_base(name, e) then
+													imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.4, 0.4, 0.4, 0.5))
+													imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
+													imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0, 0, 0, 0))
+													imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0, 0, 0, 0))
+													imgui.SmallButton(fa.TRASH_CAN .. '##fm_del_' .. i)
+													imgui.PopStyleColor(4)
+												else
+													if imgui.SmallButton(fa.TRASH_CAN .. '##fm_del_' .. i) then del_idx = i end
+												end
+												imgui.SameLine()
+												if i > 1 then
 													if imgui.SmallButton(fa.ANGLE_UP .. '##fm_up_' .. i) then move_up = i end
 												else
 													imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.4, 0.4, 0.4, 0.5))
-													imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.0, 0.0, 0.0, 0.0))
+													imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
 													imgui.SmallButton(fa.ANGLE_UP .. '##fm_up_' .. i)
 													imgui.PopStyleColor(2)
 												end
 												imgui.SameLine()
-												if row < #visible then
+												if i < #list then
 													if imgui.SmallButton(fa.ANGLE_DOWN .. '##fm_down_' .. i) then move_down = i end
 												else
 													imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.4, 0.4, 0.4, 0.5))
-													imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.0, 0.0, 0.0, 0.0))
+													imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0, 0, 0, 0))
 													imgui.SmallButton(fa.ANGLE_DOWN .. '##fm_down_' .. i)
 													imgui.PopStyleColor(2)
 												end
 												imgui.Columns(1)
-												if not enabled then imgui.PopStyleColor() end
+												if not en then imgui.PopStyleColor() end
 											end
-										end
-										imgui.Separator()
-										if move_up then
-											local pos = nil
-											for r, i in ipairs(visible) do if i == move_up then pos = r end end
-											if pos and pos > 1 then
-												arr[move_up], arr[visible[pos - 1]] = arr[visible[pos - 1]], arr[move_up]
+											imgui.Separator()
+											if move_up then
+												list[move_up], list[move_up - 1] = list[move_up - 1], list[move_up]
 												save_module('commands')
-											end
-										elseif move_down then
-											local pos = nil
-											for r, i in ipairs(visible) do if i == move_down then pos = r end end
-											if pos and pos < #visible then
-												arr[move_down], arr[visible[pos + 1]] = arr[visible[pos + 1]], arr[move_down]
+											elseif move_down then
+												list[move_down], list[move_down + 1] = list[move_down + 1], list[move_down]
 												save_module('commands')
+											elseif del_idx then
+												MODULE.FastMenuCustom.del_index = del_idx
+												MODULE.FastMenuCustom.menu = name
+												MODULE.FastMenuCustom.open_del = true
 											end
 										end
 										imgui.EndChild()
 									end
-									if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##close_fast', imgui.ImVec2(591 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+									local fcst = MODULE.FastMenuCustom
+									if fcst.open_del then
+										fcst.open_del = false
+										imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Удалить свою команду ' .. fa.TRIANGLE_EXCLAMATION .. '##fm_custom_del')
+									end
+									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+									if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Удалить свою команду ' .. fa.TRIANGLE_EXCLAMATION .. '##fm_custom_del', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+										change_dpi()
+										local menu_key = fcst.menu or name
+										local list = FM.entries(menu_key)
+										local e = list[fcst.del_index or 0]
+										local del_name = ''
+										if e then
+											if e.kind == 'cmd' then
+												del_name = '/' .. tostring(e.cmd or '')
+											else
+												del_name = tostring(e.label or e.template or '')
+											end
+										end
+										imgui.CenterText(u8('Убрать из меню "' .. del_name .. '"?'))
+										imgui.Separator()
+										local dbw = 180 * settings.ui.dpi
+										if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##fm_cust_del_no', imgui.ImVec2(dbw, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
+										imgui.SameLine()
+										if imgui.Button(fa.TRASH_CAN .. u8' Убрать##fm_cust_del_yes', imgui.ImVec2(dbw, 25 * settings.ui.dpi)) then
+											if e then
+												if e.kind == 'cmd' then
+													local c = FM.find(menu_key, e.cmd)
+													if c then c.in_fastmenu = false end
+												end
+												table.remove(list, fcst.del_index)
+												save_module('commands')
+											end
+											imgui.CloseCurrentPopup()
+										end
+										imgui.PopFont()
+										imgui.EndPopup()
+									end
+									if imgui.Button(fa.CIRCLE_PLUS .. su8' Добавить кастомную команду##fm_pick_open', imgui.ImVec2(584 * settings.ui.dpi, 25 * settings.ui.dpi)) then
+										imgui.OpenPopup(fa.CIRCLE_PLUS .. su8' Добавить кастомную команду ' .. fa.CIRCLE_PLUS .. '##fm_pick_cmd')
+									end
+									imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+									imgui.SetNextWindowSize(imgui.ImVec2(fm_win_w, fm_win_h), imgui.Cond.Always)
+									if imgui.BeginPopupModal(fa.CIRCLE_PLUS .. u8' Добавить кастомную команду ' .. fa.CIRCLE_PLUS .. '##fm_pick_cmd', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+										change_dpi()
+										local pd = settings.ui.dpi
+										local arr = (name == 'Leader FastMenu') and modules.commands.data.commands_manage.my or modules.commands.data.commands.my
+										local list = FM.entries(name)
+										local have = {}
+										for _, e in ipairs(list) do
+											if e.kind == 'cmd' then have[tostring(e.cmd or '')] = true end
+										end
+										local rows = {}
+										for _, c in ipairs(arr) do
+											local cmd = tostring(c.cmd or '')
+											if cmd ~= '' and c.enable ~= false and not have[cmd] then rows[#rows + 1] = c end
+										end
+										if imgui.BeginChild('##fm_pick_list', imgui.ImVec2(fm_child_w, fm_pick_h), true) then
+											local pst = imgui.GetStyle()
+											local PCOLID = '##fm_pick_cols'
+											local pinner = fm_child_w - 2 * pst.WindowPadding.x
+											local bw_add = imgui.CalcTextSize(su8'Добавить').x + 2 * pst.FramePadding.x
+											local pcol3 = bw_add + 2 * pst.ItemSpacing.x
+											local pcol1 = 150 * pd
+											local pcol2 = math.max(120 * pd, pinner - pcol1 - pcol3)
+											imgui.Columns(3, PCOLID, false)
+											imgui.CenterColumnText(u8"Команда")
+											imgui.SetColumnWidth(-1, pcol1)
+											imgui.NextColumn()
+											imgui.CenterColumnText(u8"Описание")
+											imgui.SetColumnWidth(-1, pcol2)
+											imgui.NextColumn()
+											imgui.CenterColumnText(u8"Действие")
+											imgui.SetColumnWidth(-1, pcol3)
+											imgui.Columns(1)
+											if #rows == 0 then
+												imgui.NewLine()
+												imgui.CenterTextDisabled(su8'Все ваши команды уже добавлены в это фаст-меню.')
+											end
+											for i, c in ipairs(rows) do
+												local cmd = tostring(c.cmd or '')
+												local desc = tostring(c.description or '')
+												local sent = '/' .. cmd .. (tostring(c.arg or ''):find('{id}', 1, true) and ' {id}' or '')
+												imgui.Columns(1)
+												imgui.Separator()
+												imgui.Columns(3, PCOLID, false)
+												local cu, ctr = fit_u8(sent, pcol1 - 10 * pd)
+												imgui.CenterColumnText(cu)
+												if ctr and imgui.IsItemHovered() then imgui.SetTooltip(su8(sent)) end
+												imgui.NextColumn()
+												local du, dtr = fit_u8(desc, pcol2 - 10 * pd)
+												imgui.CenterColumnText(du)
+												if dtr and imgui.IsItemHovered() then imgui.SetTooltip(su8(desc)) end
+												imgui.NextColumn()
+												if imgui.CenterColumnSmallButton(su8'Добавить##fm_pick_' .. i, imgui.ImVec2(bw_add, 0)) then
+													list[#list + 1] = { kind = 'cmd', cmd = cmd, enable = true }
+													c.in_fastmenu = true
+													save_module('commands')
+												end
+												if imgui.IsItemHovered() then
+													imgui.SetTooltip(su8('Будет отправлено: ' .. sent))
+												end
+												imgui.Columns(1)
+											end
+										end
+										imgui.EndChild()
+										imgui.Separator()
+										if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##fm_pick_close', imgui.ImVec2(-1, 25 * pd)) then
+											imgui.CloseCurrentPopup()
+										end
+										imgui.PopFont()
+										imgui.EndPopup()
+									end
+									if imgui.Button(fa.CIRCLE_XMARK .. u8' Закрыть##close_fast', imgui.ImVec2(584 * settings.ui.dpi, 25 * settings.ui.dpi)) then imgui.CloseCurrentPopup() end
 									imgui.PopFont()
 									imgui.EndPopup()
 								end
@@ -15276,8 +15632,8 @@ imgui.OnFrame(
 						imgui.SameLine()
 						render_fastmenu('Leader FastMenu', '/lm ID', 'G', 'Быстрые RP команды 9-10', '{id}')
 						imgui.SameLine()
-						if imgui.BeginChild('##piemenu_editor', imgui.ImVec2(193.3 * settings.ui.dpi, 338 * settings.ui.dpi), true) then
-							imgui.CenterText(u8("PieMenu"))
+						if imgui.BeginChild('##piemenu_editor', imgui.ImVec2(FM_COL_W, FM_COL_H), true) then
+							imgui.CenterText((fa.COMPASS or fa.GEAR) .. u8' PieMenu')
 							imgui.Separator()
 							imgui.CenterText(u8("Использование:"))
 							if IS_MOBILE then
@@ -15301,15 +15657,29 @@ imgui.OnFrame(
 							imgui.CenterText(fa.TAG .. u8(" Требуется аргумент:"))
 							imgui.CenterText(u8('Без аргумента'))
 							imgui.SetCursorPosY(308 * settings.ui.dpi)
+							local pie_disabled = (not IS_MOBILE) and (settings.general.piemenu ~= true)
+							local pie_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+							if pie_disabled then
+								imgui.PushStyleColor(imgui.Col.Text, pie_gray)
+								imgui.PushStyleColor(imgui.Col.Button, pie_gray)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, pie_gray)
+								imgui.PushStyleColor(imgui.Col.ButtonActive, pie_gray)
+							end
 							if imgui.Button(fa.GEAR .. u8(' Настроить круговое меню '), imgui.ImVec2(-1, 25 * settings.ui.dpi)) then
-								if pie_ok then
-									MODULE.PieMenu.editor.current = modules.piemenu.data
-									MODULE.PieMenu.editor.history = {}
-									MODULE.PieMenu.editor.title = ''
-									imgui.OpenPopup(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS)
-								else
-									fm_warn('Библиотека PieMenu не загружена: включить и настроить круговое меню нельзя.', true)
+								if not pie_disabled then
+									if pie_ok then
+										MODULE.PieMenu.editor.current = modules.piemenu.data
+										MODULE.PieMenu.editor.history = {}
+										MODULE.PieMenu.editor.title = ''
+										imgui.OpenPopup(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS)
+									else
+										fm_warn('Библиотека PieMenu не загружена: включить и настроить круговое меню нельзя.', true)
+									end
 								end
+							end
+							if pie_disabled then
+								imgui.PopStyleColor(4)
+								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Сначала включите PieMenu кнопкой выше.') end
 							end
 							imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
 							if imgui.BeginPopupModal(fa.COMPASS .. u8' Настройка PieMenu ' .. fa.COMPASS, nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
@@ -16361,6 +16731,7 @@ imgui.OnFrame(
 				local SETTINGS_SECTIONS = {
 					{ icon = fa.CIRCLE_INFO, name = 'О хелпере' },
 					{ icon = fa.PALETTE,     name = 'Интерфейс' },
+					{ icon = fa.SNOWFLAKE,   name = 'Новый год' },
 					{ icon = fa.CROSSHAIRS,  name = 'Кастомный прицел' },
 					{ icon = fa.USERS, 		 name = 'Кастомный интерфейс' },
 					{ icon = fa.TABLE_LIST,  name = 'Кастомный TAB' },
@@ -16386,7 +16757,7 @@ imgui.OnFrame(
 							local sound_off = settings.sound and settings.sound.enabled == false
 							local notif_off = settings.notifications and settings.notifications.mode == 'off'
 							local backup_nav_off = settings.general.backup_enabled ~= true
-							local disabled = ((i == 3) and not crosshair_on) or ((i == 4) and not (custom_members_on or custom_org_on or custom_finka_on or custom_zeks_on)) or ((i == 5) and not scoreboard_on) or ((i == 7) and backup_nav_off) or ((i == 8) and settings.general.disable_device_data == true) or ((i == 9) and notif_off) or ((i == 10) and sound_off)
+							local disabled = ((i == 4) and not crosshair_on) or ((i == 5) and not (custom_members_on or custom_org_on or custom_finka_on or custom_zeks_on)) or ((i == 6) and not scoreboard_on) or ((i == 8) and backup_nav_off) or ((i == 9) and settings.general.disable_device_data == true) or ((i == 10) and notif_off) or ((i == 11) and sound_off)
 							if disabled then imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(0.5, 0.5, 0.5, 0.55)) end
 							if imgui.Selectable(s.icon .. ' ' .. su8(s.name) .. '##setnav' .. i, MODULE.Main.settings_section == i) then
 								MODULE.Main.settings_section = i
@@ -16566,86 +16937,6 @@ imgui.OnFrame(
 						imgui.PopItemWidth()
 						imgui.Columns(1)
 						imgui.Separator()
-						do
-							local ny_st = imgui.GetStyle()
-							local ny_bw = (imgui.GetContentRegionAvail().x - 2 * ny_st.ItemSpacing.x) / 3
-							local ny_light = (settings.ui.theme == 2)
-							local ny_acc = ny_light and imgui.ImVec4(0.09, 0.42, 0.78, 1) or imgui.ImVec4(0.30, 0.80, 1.00, 1)
-							local ny_gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
-							local ny_mode = settings.ui.newyear or 'auto'
-							local ny_on = ny_active()
-							local function ny_all_off()
-								return settings.ui.ny_garland == false
-									and settings.ui.ny_snow == false
-									and settings.ui.ny_logo == false
-							end
-							MODULE.Main._ny_modes = MODULE.Main._ny_modes or {
-								{ id = 'auto', label = 'Авто',      tip = 'С 20 декабря по 8 января включается само.' },
-								{ id = 'on',   label = 'Включить',  tip = 'Показывать всегда, независимо от даты.' },
-								{ id = 'off',  label = 'Выключить', tip = 'Полностью выключить оформление.' },
-							}
-							imgui.Text((fa.SNOWFLAKE or fa.STAR or fa.PALETTE) .. su8' Новогоднее оформление:')
-							for i, m in ipairs(MODULE.Main._ny_modes) do
-								if i > 1 then imgui.SameLine() end
-								local act = (ny_mode == m.id)
-								if act then
-									imgui.PushStyleColor(imgui.Col.Button, ny_acc)
-									imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, ny_acc.x * 1.2), math.min(1, ny_acc.y * 1.2), math.min(1, ny_acc.z * 1.2), 1))
-									imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(ny_acc.x * 0.8, ny_acc.y * 0.8, ny_acc.z * 0.8, 1))
-									imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
-								end
-								if imgui.Button(su8(m.label) .. '##ny_mode_' .. m.id, imgui.ImVec2(ny_bw, 24 * dpi)) and not act then
-									settings.ui.newyear = m.id
-									if m.id ~= 'off' and ny_all_off() then
-										settings.ui.ny_garland = true
-										settings.ui.ny_snow = true
-										settings.ui.ny_logo = true
-									end
-									save_settings()
-									if LOGO then LOGO.ny_checked = 0 end
-								end
-								if act then imgui.PopStyleColor(4) end
-								if imgui.IsItemHovered() then imgui.SetTooltip(su8(m.tip)) end
-							end
-							local function ny_cb(key, label, tip)
-								local cb = MODULE.Main[key .. '_cb']
-								if not cb then cb = imgui.new.bool(settings.ui[key] ~= false); MODULE.Main[key .. '_cb'] = cb end
-								local active = ny_active()
-								local enabled = settings.ui[key] ~= false
-								cb[0] = enabled
-								local dim = (not active) or (not enabled)
-								if dim then
-									imgui.PushStyleColor(imgui.Col.Text, ny_gray)
-									imgui.PushStyleColor(imgui.Col.CheckMark, ny_gray)
-								end
-								if imgui.Checkbox(su8(label) .. '##' .. key, cb) then
-									if active then
-										settings.ui[key] = cb[0]
-										if key == 'ny_logo' and LOGO then LOGO.ny_checked = 0 end
-										if ny_all_off() then settings.ui.newyear = 'off' end
-										save_settings()
-									else
-										cb[0] = enabled
-									end
-								end
-								if dim then imgui.PopStyleColor(2) end
-								if imgui.IsItemHovered() then
-									if not active then
-										imgui.SetTooltip(su8'Оформление не показывается. Выберите «Авто» или «Включить».')
-									elseif not enabled then
-										imgui.SetTooltip(su8(tip) .. '\n' .. su8'Выключено. Нажмите, чтобы включить.')
-									else
-										imgui.SetTooltip(su8(tip))
-									end
-								end
-							end
-							ny_cb('ny_garland', 'Гирлянда по контуру', 'Огоньки по внешней рамке всех окон хелпера.')
-							imgui.SameLine()
-							ny_cb('ny_snow', 'Снег в окнах', 'Хлопья снега поверх содержимого окон.')
-							imgui.SameLine()
-							ny_cb('ny_logo', 'Новогодняя шапка', 'Праздничный логотип вместо обычного.')
-						end
-						imgui.Separator()
 						imgui.AlignTextToFramePadding()
 						imgui.Text(fa.TAG .. su8' Префикс в чате:')
 						imgui.SameLine()
@@ -16676,6 +16967,17 @@ imgui.OnFrame(
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Применить новый префикс') end
 						end
 					elseif sec == 3 then
+						local NY = MODULE.NewYear
+						if NY and type(NY.draw_settings) == 'function' then
+							NY.draw_settings()
+						else
+							imgui.NewLine(); imgui.NewLine()
+							imgui.CenterTextDisabled(fa.SNOWFLAKE .. su8' Библиотека оформления не загружена.')
+							imgui.PushTextWrapPos(imgui.GetCursorPosX() + imgui.GetContentRegionAvail().x)
+							imgui.TextDisabled(su8'Проверьте файл lib/arizona_newyear.lua или подключите интернет для автоматической загрузки.')
+							imgui.PopTextWrapPos()
+						end
+					elseif sec == 4 then
 						if not crosshair_on then
 							imgui.NewLine(); imgui.NewLine()
 							imgui.CenterTextDisabled(fa.CROSSHAIRS .. su8' Кастомный прицел выключен.')
@@ -16776,7 +17078,7 @@ imgui.OnFrame(
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
 						end
-					elseif sec == 4 then
+					elseif sec == 5 then
 						local md = modules.members.data
 						local btn_h = 25 * dpi
 						local gap_y = imgui.GetStyle().ItemSpacing.y
@@ -17194,7 +17496,7 @@ imgui.OnFrame(
 								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
 							end
 						end
-					elseif sec == 5 then
+					elseif sec == 6 then
 						if not scoreboard_on then
 							imgui.NewLine(); imgui.NewLine()
 							imgui.CenterTextDisabled((fa.TABLE_LIST) .. su8' Кастомный TAB выключен.')
@@ -17292,7 +17594,7 @@ imgui.OnFrame(
 							end
 							if imgui.IsItemHovered() then imgui.SetTooltip(su8'Отключить функцию. Включить можно кнопкой в этой же вкладке.') end
 						end
-					elseif sec == 6 then
+					elseif sec == 7 then
 						if not MODULE.UpdateInfo.loaded and not MODULE.UpdateInfo.loading then
 							load_update_info()
 						end
@@ -17528,7 +17830,7 @@ imgui.OnFrame(
 							imgui.TextDisabled(su8'Важно: ошибки беты обязательно сообщайте разработчику со скриншотом и логом по пути moonloader\\moonloader.log')
 							imgui.PopTextWrapPos()
 						end
-					elseif sec == 7 then
+					elseif sec == 8 then
 						imgui.CenterText(fa.DATABASE .. su8' Данные и резервные копии ' .. fa.DATABASE)
 						imgui.Separator()
 						if not backup_lib then
@@ -17671,7 +17973,7 @@ imgui.OnFrame(
 								imgui.PopStyleColor(2)
 								if imgui.IsItemHovered() then imgui.SetTooltip(su8'Сначала включите сбор данных.') end
 							elseif imgui.IsItemHovered() then
-								imgui.SetTooltip(su8'Дополнительный запрос при запуске: архитектура LuaJIT и счётчик запусков.\nНик, HWID, версия, сервер и фракция уходят в обычном обмене и без этой галочки — их отключает только переключатель выше.\nИзменение применится со следующего запуска хелпера.')
+								imgui.SetTooltip(su8'Дополнительный запрос при запуске: архитектура LuaJIT и счётчик запусков.\nНик, HWID, версия, сервер и фракция уходят в обычном обмене и без этой галочки - их отключает только переключатель выше.\nИзменение применится со следующего запуска хелпера.')
 							end
 							if device_off then
 								imgui.TextDisabled(su8'Чат, короны в TAB и статус мессенджера отключены.')
@@ -17854,7 +18156,7 @@ imgui.OnFrame(
 							end
 							imgui.EndPopup()
 						end
-					elseif sec == 8 then
+					elseif sec == 9 then
 						local net = MODULE.Network
 						local net_loaded = type(net) == 'table'
 						local gray = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
@@ -18112,7 +18414,7 @@ imgui.OnFrame(
 								end
 							end
 						end
-					elseif sec == 9 then
+					elseif sec == 10 then
 						imgui.CenterText(fa.BELL .. su8' Уведомления ' .. fa.BELL)
 						imgui.Separator()
 						settings.notifications = settings.notifications or {}
@@ -18129,23 +18431,32 @@ imgui.OnFrame(
 						local n_inner = imgui.GetContentRegionAvail().x
 						local n_bw = (n_inner - n_st.ItemSpacing.x) / 2
 						local n_bh = 26 * dpi
+						local notify_lib_on = (type(MODULE.Notify) == 'table') and (type(MODULE.Notify.push) == 'function' or type(MODULE.Notify.should_render) == 'function')
 						local NMODES = {
 							{ id = 'chat',  icon = (fa.COMMENT or fa.BELL),       label = 'Только чат',    col = imgui.ImVec4(0.16, 0.42, 0.80, 1), desc = 'Сообщения пишутся только в игровой чат.' },
-							{ id = 'cards', icon = (fa.CLONE or fa.BELL),         label = 'Только пузыри', col = imgui.ImVec4(0.20, 0.55, 0.45, 1), desc = 'Только карточки в правом верхнем углу.' },
-							{ id = 'both',  icon = (fa.LAYER_GROUP or fa.BELL),   label = 'Чат и пузыри',  col = imgui.ImVec4(0.45, 0.35, 0.80, 1), desc = 'Игровой чат и всплывающие карточки одновременно.' },
+							{ id = 'cards', icon = (fa.CLONE or fa.BELL),         label = 'Только пузыри', col = imgui.ImVec4(0.20, 0.55, 0.45, 1), desc = 'Только карточки в правом верхнем углу.', needs_lib = true },
+							{ id = 'both',  icon = (fa.LAYER_GROUP or fa.BELL),   label = 'Чат и пузыри',  col = imgui.ImVec4(0.45, 0.35, 0.80, 1), desc = 'Игровой чат и всплывающие карточки одновременно.', needs_lib = true },
 							{ id = 'off',   icon = (fa.BELL_SLASH or fa.BELL),    label = 'Отключить',     col = imgui.ImVec4(0.55, 0.20, 0.20, 1), desc = 'Уведомления не выводятся вообще. Работа функций не меняется.' },
 						}
 						imgui.Text((fa.SLIDERS or fa.GEAR or fa.BELL) .. su8' Способ вывода:')
 						for i, m in ipairs(NMODES) do
 							if i % 2 == 0 then imgui.SameLine() end
 							local active = (nmode == m.id)
-							if active then
+							local blocked = (m.needs_lib == true) and not notify_lib_on
+							if blocked then
+								imgui.PushStyleColor(imgui.Col.Button, n_gray)
+								imgui.PushStyleColor(imgui.Col.ButtonHovered, n_gray)
+								imgui.PushStyleColor(imgui.Col.ButtonActive, n_gray)
+								imgui.PushStyleColor(imgui.Col.Text, n_gray)
+							elseif active then
 								imgui.PushStyleColor(imgui.Col.Button, m.col)
 								imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(math.min(1, m.col.x * 1.25), math.min(1, m.col.y * 1.25), math.min(1, m.col.z * 1.25), 1))
 								imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(m.col.x * 0.8, m.col.y * 0.8, m.col.z * 0.8, 1))
 								imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
 							end
-							if imgui.Button(m.icon .. ' ' .. su8(m.label) .. '##notif_mode_' .. m.id, imgui.ImVec2(n_bw, n_bh)) then
+							local clicked = imgui.Button(m.icon .. ' ' .. su8(m.label) .. '##notif_mode_' .. m.id, imgui.ImVec2(n_bw, n_bh))
+							if blocked or active then imgui.PopStyleColor(4) end
+							if clicked and not blocked then
 								if nmode ~= m.id then
 									settings.notifications.mode = m.id
 									settings.notifications.overlay = (m.id == 'cards' or m.id == 'both')
@@ -18154,12 +18465,20 @@ imgui.OnFrame(
 									if (m.id == 'chat' or m.id == 'off') and type(N) == 'table' and type(N.clear) == 'function' then N.clear() end
 								end
 							end
-							if active then imgui.PopStyleColor(4) end
-							if imgui.IsItemHovered() then imgui.SetTooltip(su8(m.desc)) end
+							if imgui.IsItemHovered() then
+								if blocked then
+									imgui.SetTooltip(su8'Библиотека уведомлений не загружена - карточки недоступны. Проверьте lib/arizona_notify.lua или подключите интернет.')
+								else
+									imgui.SetTooltip(su8(m.desc))
+								end
+							end
 						end
 						local cur_desc = ''
 						for _, m in ipairs(NMODES) do if m.id == nmode then cur_desc = m.desc end end
 						imgui.TextDisabled(su8(cur_desc))
+						if not notify_lib_on then
+							imgui.TextColored(imgui.ImVec4(1.0, 0.6, 0.2, 1), '%s', (fa.TRIANGLE_EXCLAMATION or fa.BELL) .. su8' Библиотека arizona_notify.lua не загружена - режимы с карточками недоступны.')
+						end
 						imgui.Separator()
 						MODULE.Main.notif_cb = MODULE.Main.notif_cb or {}
 						local function ncb(key, label, tip)
@@ -18256,7 +18575,7 @@ imgui.OnFrame(
 						ncb('chat_mention', 'В чате игры', 'Вас упомянули через @ник, @ID или @all в игровом чате.')
 						ncb('messenger_mention', 'В мессенджере', 'Вас упомянули через @ в мессенджере.')
 						imgui.Columns(1)
-					elseif sec == 10 then
+					elseif sec == 11 then
 						settings.sound = settings.sound or {}
 						if settings.sound.enabled == nil then settings.sound.enabled = true end
 						settings.sound.volume = math.max(0, math.min(100, math.floor(tonumber(settings.sound.volume) or 100)))
@@ -18357,7 +18676,7 @@ imgui.OnFrame(
 						elseif imgui.IsItemHovered() then
 							imgui.SetTooltip(su8'Проиграть звук уведомления с текущей громкостью.')
 						end
-					elseif sec == 11 then
+					elseif sec == 12 then
 						if MODULE.Main.report_attach_log == nil then MODULE.Main.report_attach_log = true end
 						local net = MODULE.Network
 						local net_loaded = type(net) == 'table'
@@ -19085,7 +19404,7 @@ imgui.OnFrame(
             MODULE.Initial.terms_accepted = true
         end
         if MODULE.Initial.step == 0 then
-			draw_helper_logo(content_w, content_w * 0.273, '##logo_init')
+			LOGO.draw(content_w, content_w * 0.273, '##logo_init')
             imgui.CenterText(u8("Настроим хелпер для комфортной игры"))
             imgui.Separator()
             imgui.CenterText(u8("Продолжая использование хелпера, вы соглашаетесь с:"))
@@ -19900,21 +20219,29 @@ function first_render_assist_gui()
 	end
 	if imgui.BeginPopupModal(fa.GEAR .. su8' Настройка автофлипа ' .. fa.GEAR, _, popup_flags) then
         change_dpi()
-        imgui.CenterText(su8'Укажите задержку перед использованием /domkrat:')
+        local adpi = settings.ui.dpi
+        MODULE.AutoFlipDomkrat = MODULE.AutoFlipDomkrat or {}
+        if not MODULE.AutoFlipDomkrat.delay_slider then
+            MODULE.AutoFlipDomkrat.delay_slider = imgui.new.int(settings.general.aflip_domkrat_delay or 5)
+        end
+        local a_title = su8'Укажите задержку перед использованием /domkrat:'
+        local aw = math.max(300 * adpi, imgui.CalcTextSize(a_title).x)
+        imgui.Dummy(imgui.ImVec2(aw, 0))
+        imgui.CenterText(a_title)
         imgui.Separator()
-        imgui.PushItemWidth(300 * dpi)
+        imgui.PushItemWidth(aw)
         if imgui.SliderInt('##aflip_delay_slider', MODULE.AutoFlipDomkrat.delay_slider, 1, 15) then
             settings.general.aflip_domkrat_delay = MODULE.AutoFlipDomkrat.delay_slider[0]
         end
         imgui.PopItemWidth()
-        imgui.Separator()
         imgui.TextDisabled(su8'Текущая задержка: ' .. tostring(settings.general.aflip_domkrat_delay or 5) .. su8' сек.')
         imgui.Separator()
-        if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', btn_half) then
+        local abw = imgui.GetMiddleButtonX(2)
+        if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена', imgui.ImVec2(abw, 25 * adpi)) then
             imgui.CloseCurrentPopup()
         end
         imgui.SameLine()
-        if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', btn_half) then
+        if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', imgui.ImVec2(abw, 25 * adpi)) then
             settings.general.aflip_domkrat_delay = MODULE.AutoFlipDomkrat.delay_slider[0]
             save_settings()
             notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Задержка автофлипа: ' .. settings.general.aflip_domkrat_delay .. ' сек.', message_color)
@@ -20201,7 +20528,12 @@ function first_render_assist_gui()
         imgui.Columns(1)
         
         imgui.Separator()
-        if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', imgui.ImVec2(-1, 25 * dpi)) then
+        local arm_bw = imgui.GetMiddleButtonX(2)
+        if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть', imgui.ImVec2(arm_bw, 25 * dpi)) then
+            imgui.CloseCurrentPopup()
+        end
+        imgui.SameLine()
+        if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить', imgui.ImVec2(arm_bw, 25 * dpi)) then
             save_settings()
             notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Настройки авто-снаряжения сохранены.', message_color)
             imgui.CloseCurrentPopup()
@@ -20313,7 +20645,7 @@ function render_fractions_functions()
                         if not MODULE.RPDelay.drop_slider then MODULE.RPDelay.drop_slider = imgui.new.int(settings.mj.rp_delay.drop or 1200) end
                         if not MODULE.RPDelay.place_slider then MODULE.RPDelay.place_slider = imgui.new.int(settings.mj.rp_delay.place or 1200) end
                         
-                        imgui.PushItemWidth(300 * dpi)
+                        imgui.PushItemWidth(305 * dpi)
                         imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' КД после подбора обломка (мс):')
                         if imgui.IsItemHovered() then imgui.SetTooltip(su8'Задержка перед RP-отыгровкой после "Вы подобрали обломок".') end
                         imgui.SliderInt('##rp_delay_pickup', MODULE.RPDelay.pickup_slider, 0, 5000)
@@ -21249,7 +21581,7 @@ function render_fractions_functions()
     end
     if imgui.BeginPopupModal(fa.GEAR .. su8' Настройка КД кликера ' .. fa.GEAR, _, popup_flags) then
         change_dpi()
-        imgui.PushItemWidth(300 * dpi)
+        imgui.PushItemWidth(305 * dpi)
         imgui.Text((fa.CLOCK or fa.CIRCLE_INFO) .. su8' Задержка между кликами (мс):')
         if imgui.IsItemHovered() then 
             imgui.SetTooltip(su8'Интервал между авто-кликами в мини-играх ГРП.\nМеньше - быстрее (выше риск флуда/детекта), больше - медленнее.') 
@@ -21828,6 +22160,153 @@ imgui.OnFrame(
 )
 -----------------------------------------[ FAST MENU GUI ]-------------------------------------------
 imgui.OnFrame(
+	function() return MODULE.FastMenu.Window[0] end,
+	function(player)
+		draw_dim_background('##dim_fastmenu')
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+		imgui.Begin(fa.USER .. ' '.. u8(sampGetPlayerNickname(MODULE.FastMenu.player_id)) ..' [' .. MODULE.FastMenu.player_id .. ']##FastMenu', MODULE.FastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
+		change_dpi()
+		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+			MODULE.FastMenu.Window[0] = false
+		end
+		local check = false
+		for _, e in ipairs(FM.entries('FastMenu')) do
+			if e.enable ~= false then
+				local label, line
+				if e.kind == 'cmd' then
+					local c = FM.find('FastMenu', e.cmd)
+					if c then
+						label = tostring(c.description or c.cmd)
+						line = '/' .. c.cmd .. (tostring(c.arg or ''):find('{id}', 1, true) and (' ' .. MODULE.FastMenu.player_id) or '')
+					end
+				else
+					label = tostring(e.label or e.template)
+					line = FM.line(e.template, MODULE.FastMenu.player_id)
+				end
+				if label and line then
+					if imgui.Button(u8(label), imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
+						sampProcessChatInput(line)
+						MODULE.FastMenu.Window[0] = false
+					end
+					check = true
+				end
+			end
+		end
+		if not check then
+			net_toast('FastMenu пуст: добавьте RP команды с {id} или свои команды в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Быстрое меню', icon = 'USER' })
+			MODULE.FastMenu.Window[0] = false
+		end
+		imgui.PopFont()
+		imgui.End()
+	end
+)
+imgui.OnFrame(
+	function() return MODULE.FastMenuButton.Window[0] end,
+	function(player)
+		imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.mobile_fastmenu_button.x, settings.windows_pos.mobile_fastmenu_button.y), imgui.Cond.FirstUseEver)
+		imgui.Begin(getHelperIcon() .. u8" Arizona Helper Unlimited " .. getHelperIcon() .. "##fast_menu_button", MODULE.FastMenuButton.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoBackground + imgui.WindowFlags.NoScrollbar)
+		change_dpi()
+		if imgui.Button(fa.IMAGE_PORTRAIT .. u8' Взаимодействие ') then
+			local players = get_players()
+			if #players == 1 then
+				show_fast_menu(players[1])
+				MODULE.FastMenuButton.Window[0] = false
+			elseif #players > 1 then
+				MODULE.FastMenuPlayers.Window[0] = true
+				MODULE.FastMenuButton.Window[0] = false
+			else
+				net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
+			end
+		end
+		local posX, posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y
+		if posX ~= settings.windows_pos.mobile_fastmenu_button.x or posY ~= settings.windows_pos.mobile_fastmenu_button.y then
+			settings.windows_pos.mobile_fastmenu_button = {x = posX, y = posY}
+			save_settings()
+		end
+		imgui.PopFont()
+		imgui.End()
+	end
+)
+imgui.OnFrame(
+	function() return MODULE.FastMenuPlayers.Window[0] end,
+	function(player)
+		draw_dim_background('##dim_fastplayers')
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+		imgui.Begin(getHelperIcon() .. u8" Выберите игрока " .. getHelperIcon() .. "##fast_menu_players", MODULE.FastMenuPlayers.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize)
+		change_dpi()
+		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+			MODULE.FastMenuPlayers.Window[0] = false
+		end
+		local players = get_players()
+		if #players == 0 then
+			net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
+			MODULE.FastMenuPlayers.Window[0] = false
+		elseif #players >= 1 then
+			for _, player in ipairs(players) do
+				local id = tonumber(player)
+				if imgui.Button(u8(sampGetPlayerNickname(id)), imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then
+					show_fast_menu(id)
+					MODULE.FastMenuPlayers.Window[0] = false
+				end
+			end
+		end
+		imgui.PopFont()
+		imgui.End()
+	end
+)
+imgui.OnFrame(
+	function() return MODULE.LeaderFastMenu.Window[0] end,
+	function(player)
+		draw_dim_background('##dim_leaderfast')
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+		imgui.Begin(getUserIcon() .. ' ' .. u8(sampGetPlayerNickname(MODULE.LeaderFastMenu.player_id)) .. ' [' .. MODULE.LeaderFastMenu.player_id .. ']##LeaderFastMenu', MODULE.LeaderFastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
+		change_dpi()
+		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
+			MODULE.LeaderFastMenu.Window[0] = false
+		end
+		local check = false
+		for _, e in ipairs(FM.entries('Leader FastMenu')) do
+			if e.enable ~= false then
+				local label, line
+				if e.kind == 'cmd' then
+					local c = FM.find('Leader FastMenu', e.cmd)
+					if c then
+						label = tostring(c.description or c.cmd)
+						line = '/' .. c.cmd .. (tostring(c.arg or ''):find('{id}', 1, true) and (' ' .. MODULE.LeaderFastMenu.player_id) or '')
+					end
+				else
+					label = tostring(e.label or e.template)
+					line = FM.line(e.template, MODULE.LeaderFastMenu.player_id)
+				end
+				if label and line then
+					if imgui.Button(u8(label), imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
+						sampProcessChatInput(line)
+						MODULE.LeaderFastMenu.Window[0] = false
+					end
+					check = true
+				end
+			end
+		end
+		if IS_MOBILE and not check then
+			net_toast('Лидерское меню пусто: настройте его в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Лидерское меню', icon = 'CROWN' })
+			MODULE.LeaderFastMenu.Window[0] = false
+		elseif not IS_MOBILE then
+			if imgui.Button(u8"Выдать выговор",imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
+				sampSetChatInputEnabled(true)
+				sampSetChatInputText('/vig ' .. MODULE.LeaderFastMenu.player_id .. ' ')
+				MODULE.LeaderFastMenu.Window[0] = false
+			end
+			if imgui.Button(u8"Уволить из организации",imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
+				sampSetChatInputEnabled(true)
+				sampSetChatInputText('/unv ' .. MODULE.LeaderFastMenu.player_id .. ' ')
+				MODULE.LeaderFastMenu.Window[0] = false
+			end
+		end
+		imgui.PopFont()
+		imgui.End()
+	end
+)
+imgui.OnFrame(
 		function() return MODULE.GiveRank.Window[0] end,
 		function(player)
 			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
@@ -21896,15 +22375,22 @@ if not (isMode('ghetto') or isMode('mafia')) then
 				col0_w = math.max(col0_w, imgui.CalcTextSize(fa.BOOKMARK .. u8" Основное").x)
 				local col1_w = math.max(widest(sob_q_list, fa.CIRCLE_QUESTION), imgui.CalcTextSize(fa.BOOKMARK .. u8" Вопросы (00)").x)
 				local col2_w = math.max(widest(sob_r_list, nil), imgui.CalcTextSize(fa.CIRCLE_XMARK .. u8" Отказы (00)").x)
-				local pad_c = 2 * st2.WindowPadding.x + 2
-				col0_w = col0_w + 2 * st2.FramePadding.x + pad_c
-				col1_w = col1_w + 2 * st2.FramePadding.x + pad_c
-				col2_w = col2_w + 2 * st2.FramePadding.x + pad_c
-				local sob_win_w = math.min(col0_w + col1_w + col2_w + 2 * gap_x + 2 * st2.WindowPadding.x + 2, sizeX - 40 * sob_dpi2)
+
 				local hdr_h = imgui.GetTextLineHeightWithSpacing() + 1 + sp2
 				local main_count = 5 + #(sob_main.items or {})
-				local col_h = hdr_h + main_count * bh + (main_count - 1) * sp2 + 2 * st2.WindowPadding.y + 2
-				local list_col_h = hdr_h + 5 * bh + 4 * sp2 + 2 * st2.WindowPadding.y + 2
+				local rows = math.min(8, math.max(5, main_count))
+				local col_h = hdr_h + rows * bh + (rows - 1) * sp2 + 2 * st2.WindowPadding.y + 2
+				local inner_h = col_h - hdr_h - 2 * st2.WindowPadding.y
+				local sel_h = imgui.GetTextLineHeight()
+				local cap_r = math.max(1, math.floor((inner_h + sp2) / (sel_h + sp2)))
+
+				local sb_w = st2.ScrollbarSize or 14
+				local pad_c = 2 * st2.WindowPadding.x + 2
+				col0_w = col0_w + 2 * st2.FramePadding.x + pad_c + ((main_count > rows) and sb_w or 0)
+				col1_w = col1_w + 2 * st2.FramePadding.x + pad_c + ((#sob_q_list > rows) and sb_w or 0)
+				col2_w = col2_w + 2 * st2.FramePadding.x + pad_c + ((#sob_r_list > cap_r) and sb_w or 0)
+
+				local sob_win_w = math.min(col0_w + col1_w + col2_w + 2 * gap_x + 2 * st2.WindowPadding.x + 2, sizeX - 40 * sob_dpi2)
 				imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
 				imgui.SetNextWindowSize(imgui.ImVec2(sob_win_w, 0), imgui.Cond.Always)
 				imgui.Begin(fa.PERSON_CIRCLE_CHECK..u8' Проведение собеседования игроку ' .. u8(sampGetPlayerNickname(MODULE.Sobes.player_id)) .. ' ' .. fa.PERSON_CIRCLE_CHECK, MODULE.Sobes.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
@@ -21912,31 +22398,31 @@ if not (isMode('ghetto') or isMode('mafia')) then
 				if imgui.BeginChild('sobes1', imgui.ImVec2(col0_w, col_h), true) then
 					imgui.CenterText(fa.BOOKMARK .. u8" Основное")
 					imgui.Separator()
-				if imgui.Button(fa.PLAY .. u8(' ' .. main_start_label), imgui.ImVec2(-1, bh)) then
-					sobes_say(sob_main.start_text or 'Здравствуйте, я {my_name} - {my_rank} {my_tag}\nВы пришли к нам на собеседование?', tonumber(sob_main.start_cd) or 1.5)
-				end
-				if imgui.Button(fa.PASSPORT .. u8" " .. u8(main_docs_label), imgui.ImVec2(-1, bh)) then
-					sobes_say(sobes_main_text('docs'), tonumber(sob_main.docs_cd) or 3)
-				end
-				if imgui.Button(fa.USER .. u8" " .. u8(main_about_label), imgui.ImVec2(-1, bh)) then
-					sobes_say(sobes_main_text('about'), tonumber(sob_main.about_cd) or 3)
-				end
-				for mi, it in ipairs(sob_main.items or {}) do
-					if imgui.Button(fa.BOOKMARK .. u8(' ' .. tostring(it.label or 'Пункт')) .. '##sob_main_item_' .. mi, imgui.ImVec2(-1, bh)) then
-						sobes_say(it.text or '', it.cd)
+					if imgui.Button(fa.PLAY .. u8(' ' .. main_start_label), imgui.ImVec2(-1, bh)) then
+						sobes_say(sob_main.start_text or 'Здравствуйте, я {my_name} - {my_rank} {my_tag}\nВы пришли к нам на собеседование?', tonumber(sob_main.start_cd) or 1.5)
 					end
-				end
-				if imgui.Button(fa.CHECK .. u8(' ' .. main_passed_label), imgui.ImVec2(-1, bh)) then
-					sobes_say(sob_main.passed_text or '/todo Поздравляю! Вы успешно прошли собеседование!*улыбаясь', tonumber(sob_main.passed_cd) or 1)
-				end
-				if imgui.Button(fa.USER_PLUS .. u8(' ' .. main_invite_label), imgui.ImVec2(-1, bh)) then
-					sobes_say(sob_main.invite_text or '/invite {id}', tonumber(sob_main.invite_cd) or 1)
-					MODULE.Sobes.Window[0] = false
-				end
+					if imgui.Button(fa.PASSPORT .. u8" " .. u8(main_docs_label), imgui.ImVec2(-1, bh)) then
+						sobes_say(tostring(sob_main.docs or ''), tonumber(sob_main.docs_cd) or 3)
+					end
+					if imgui.Button(fa.USER .. u8" " .. u8(main_about_label), imgui.ImVec2(-1, bh)) then
+						sobes_say(tostring(sob_main.about or ''), tonumber(sob_main.about_cd) or 3)
+					end
+					for mi, it in ipairs(sob_main.items or {}) do
+						if imgui.Button(fa.BOOKMARK .. u8(' ' .. tostring(it.label or 'Пункт')) .. '##sob_main_item_' .. mi, imgui.ImVec2(-1, bh)) then
+							sobes_say(it.text or '', it.cd)
+						end
+					end
+					if imgui.Button(fa.CHECK .. u8(' ' .. main_passed_label), imgui.ImVec2(-1, bh)) then
+						sobes_say(sob_main.passed_text or '/todo Поздравляю! Вы успешно прошли собеседование!*улыбаясь', tonumber(sob_main.passed_cd) or 1)
+					end
+					if imgui.Button(fa.USER_PLUS .. u8(' ' .. main_invite_label), imgui.ImVec2(-1, bh)) then
+						sobes_say(sob_main.invite_text or '/invite {id}', tonumber(sob_main.invite_cd) or 1)
+						MODULE.Sobes.Window[0] = false
+					end
 				end
 				imgui.EndChild()
 				imgui.SameLine()
-				if imgui.BeginChild('sobes2', imgui.ImVec2(col1_w, list_col_h), true) then
+				if imgui.BeginChild('sobes2', imgui.ImVec2(col1_w, col_h), true) then
 					imgui.CenterText(fa.BOOKMARK .. u8" Вопросы (" .. #sob_q_list .. ")")
 					imgui.Separator()
 					if #sob_q_list == 0 then
@@ -21958,7 +22444,7 @@ if not (isMode('ghetto') or isMode('mafia')) then
 						sobes_say(reason, cd)
 					end)
 				end
-				if imgui.BeginChild('sobes3', imgui.ImVec2(col2_w, list_col_h), true) then
+				if imgui.BeginChild('sobes3', imgui.ImVec2(col2_w, col_h), true) then
 					imgui.CenterText(fa.CIRCLE_XMARK .. u8" Отказы (" .. #sob_r_list .. ")")
 					imgui.Separator()
 					if #sob_r_list == 0 then
@@ -24213,127 +24699,6 @@ if isMode('gov') then
 		end
 	)
 end
-imgui.OnFrame(
-	function() return MODULE.FastMenu.Window[0] end,
-	function(player)
-		draw_dim_background('##dim_fastmenu')
-		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-		imgui.Begin(fa.USER .. ' '.. u8(sampGetPlayerNickname(MODULE.FastMenu.player_id)) ..' [' .. MODULE.FastMenu.player_id .. ']##FastMenu', MODULE.FastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
-		change_dpi()
-		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
-			MODULE.FastMenu.Window[0] = false
-		end
-		local check = false
-		for _, command in ipairs(modules.commands.data.commands.my) do
-			if command.enable and command.arg == '{id}' and command.in_fastmenu then
-				if imgui.Button(u8(command.description), imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
-					sampProcessChatInput("/" .. command.cmd .. " " .. MODULE.FastMenu.player_id)
-					MODULE.FastMenu.Window[0] = false
-				end
-				check = true
-			end
-		end
-		if not check then
-			net_toast('FastMenu пуст: настройте его в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Быстрое меню', icon = 'USER' })
-			MODULE.FastMenu.Window[0] = false
-		end
-		imgui.PopFont()
-		imgui.End()
-	end
-)
-imgui.OnFrame(
-	function() return MODULE.FastMenuButton.Window[0] end,
-	function(player)
-		imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.mobile_fastmenu_button.x, settings.windows_pos.mobile_fastmenu_button.y), imgui.Cond.FirstUseEver)
-		imgui.Begin(getHelperIcon() .. u8" Arizona Helper Unlimited " .. getHelperIcon() .. "##fast_menu_button", MODULE.FastMenuButton.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.NoBackground + imgui.WindowFlags.NoScrollbar)
-		change_dpi()
-		if imgui.Button(fa.IMAGE_PORTRAIT .. u8' Взаимодействие ') then
-			local players = get_players()
-			if #players == 1 then
-				show_fast_menu(players[1])
-				MODULE.FastMenuButton.Window[0] = false
-			elseif #players > 1 then
-				MODULE.FastMenuPlayers.Window[0] = true
-				MODULE.FastMenuButton.Window[0] = false
-			else
-				net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
-			end
-		end
-		local posX, posY = imgui.GetWindowPos().x, imgui.GetWindowPos().y
-		if posX ~= settings.windows_pos.mobile_fastmenu_button.x or posY ~= settings.windows_pos.mobile_fastmenu_button.y then
-			settings.windows_pos.mobile_fastmenu_button = {x = posX, y = posY}
-			save_settings()
-		end
-		imgui.PopFont()
-		imgui.End()
-	end
-)
-imgui.OnFrame(
-	function() return MODULE.FastMenuPlayers.Window[0] end,
-	function(player)
-		draw_dim_background('##dim_fastplayers')
-		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-		imgui.Begin(getHelperIcon() .. u8" Выберите игрока " .. getHelperIcon() .. "##fast_menu_players", MODULE.FastMenuPlayers.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize)
-		change_dpi()
-		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
-			MODULE.FastMenuPlayers.Window[0] = false
-		end
-		local players = get_players()
-		if #players == 0 then
-			net_toast('Рядом нет игроков для взаимодействия.', { tone = 'warn', title = 'Взаимодействие', icon = 'USER_SLASH' })
-			MODULE.FastMenuPlayers.Window[0] = false
-		elseif #players >= 1 then
-			for _, player in ipairs(players) do
-				local id = tonumber(player)
-				if imgui.Button(u8(sampGetPlayerNickname(id)), imgui.ImVec2(200 * settings.ui.dpi, 25 * settings.ui.dpi)) then
-					show_fast_menu(id)
-					MODULE.FastMenuPlayers.Window[0] = false
-				end
-			end
-		end
-		imgui.PopFont()
-		imgui.End()
-	end
-)
-imgui.OnFrame(
-	function() return MODULE.LeaderFastMenu.Window[0] end,
-	function(player)
-		draw_dim_background('##dim_leaderfast')
-		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
-		imgui.Begin(getUserIcon() .. ' ' .. u8(sampGetPlayerNickname(MODULE.LeaderFastMenu.player_id)) .. ' [' .. MODULE.LeaderFastMenu.player_id .. ']##LeaderFastMenu', MODULE.LeaderFastMenu.Window, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoMove + imgui.WindowFlags.AlwaysAutoResize)
-		change_dpi()
-		if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
-			MODULE.LeaderFastMenu.Window[0] = false
-		end
-		local check = false
-		for _, command in ipairs(modules.commands.data.commands_manage.my) do
-			if command.enable and command.arg == '{id}' and command.in_fastmenu then
-				if imgui.Button(u8(command.description), imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
-					sampProcessChatInput("/" .. command.cmd .. " " .. MODULE.LeaderFastMenu.player_id)
-					MODULE.LeaderFastMenu.Window[0] = false
-				end
-				check = true
-			end
-		end
-		if IS_MOBILE and not check then
-			net_toast('Лидерское меню пусто: настройте его в /helper - Команды - Фаст Меню', { tone = 'warn', title = 'Лидерское меню', icon = 'CROWN' })
-			MODULE.LeaderFastMenu.Window[0] = false
-		elseif not IS_MOBILE then
-			if imgui.Button(u8"Выдать выговор",imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
-				sampSetChatInputEnabled(true)
-				sampSetChatInputText('/vig ' .. MODULE.LeaderFastMenu.player_id .. ' ')
-				MODULE.LeaderFastMenu.Window[0] = false
-			end
-			if imgui.Button(u8"Уволить из организации",imgui.ImVec2(290 * settings.ui.dpi, 30 * settings.ui.dpi)) then
-				sampSetChatInputEnabled(true)
-				sampSetChatInputText('/unv ' .. MODULE.LeaderFastMenu.player_id .. ' ')
-				MODULE.LeaderFastMenu.Window[0] = false
-			end
-		end
-		imgui.PopFont()
-		imgui.End()
-	end
-)
 -----------------------------------------[ PIEMENU GUI ]-------------------------------------------
 MODULE.PieMenu = MODULE.PieMenu or {}
 function MODULE.PieMenu.run_action(action)
@@ -25413,6 +25778,1124 @@ imgui.OnFrame(
 )
 -----------------------------------[ OTHER GUI ]-----------------------------
 imgui.OnFrame(
+	function()
+		local D = MODULE.Departament
+		local e = D and D.QR
+		return (e and (e.want_open or e.opened)) and true or false
+	end,
+	function()
+		local D = MODULE.Departament
+		local ed = D and D.QR
+		if not ed then return end
+
+		local dpi = settings.ui.dpi
+		local st = imgui.GetStyle()
+		local sp = st.ItemSpacing.y
+		local gray   = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+		local green  = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+		local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+		local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
+		local danger = imgui.ImVec4(0.90, 0.35, 0.35, 1.0)
+
+		local function gray_push()
+			imgui.PushStyleColor(imgui.Col.Text, gray)
+			imgui.PushStyleColor(imgui.Col.Button, gray)
+			imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
+			imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+		end
+		local function blue_push()
+			imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+			imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+			imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+			imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+		end
+		local function buf_raw(b, n)
+			if not b then return '' end
+			return (ffi.string(b, n):match('^[^%z]*') or '')
+		end
+		local function buf_cp(b, n)
+			local s = buf_raw(b, n)
+			if s == '' then return '' end
+			local d = u8:decode(s)
+			return type(d) == 'string' and d or s
+		end
+		local function fit(s, w)
+			local t = u8(tostring(s or ''))
+			if type(fit_u8) == 'function' then
+				local a, b = fit_u8(tostring(s or ''), w)
+				if type(a) == 'string' then return a, b and true or false end
+			end
+			if imgui.CalcTextSize(t).x <= w then return t, false end
+			local cut = t
+			while #cut > 2 do
+				cut = cut:sub(1, #cut - 1)
+				local last = cut:byte(#cut)
+				if not (last and last >= 0x80 and last < 0xC0) then break end
+			end
+			return cut .. '...', true
+		end
+		local function replies()
+			local d = modules.departament.data
+			if type(d.dep_quick_replies) ~= 'table' then d.dep_quick_replies = {} end
+			return d.dep_quick_replies
+		end
+		local function persist() save_module('departament') end
+		local function resolved(raw)
+			local s = tostring(raw or '')
+			if s == '' then return '' end
+			if type(apply_binder_tags) == 'function' then
+				local ok, r = pcall(apply_binder_tags, s)
+				if ok and type(r) == 'string' then s = r end
+			end
+			return s
+		end
+
+		if not ed.name_buf then ed.name_buf = imgui.new.char[64]('') end
+		if not ed.text_buf then ed.text_buf = imgui.new.char[512]('') end
+		if not ed.search_buf then ed.search_buf = imgui.new.char[64]('') end
+		if not ed.brackets_cb then
+			ed.brackets_cb = imgui.new.bool(modules.departament.data.show_brackets ~= false)
+		end
+		ed.brackets_cb[0] = modules.departament.data.show_brackets ~= false
+
+		local T_MAIN = fa.COMMENTS .. su8' Быстрые ответы департамента ' .. fa.COMMENTS .. '##dep_qr_main'
+		local T_EDIT = fa.PEN_TO_SQUARE .. su8' Редактирование ответа ' .. fa.PEN_TO_SQUARE .. '##dep_qr_edit'
+		local T_NEW  = fa.CIRCLE_PLUS .. su8' Новый быстрый ответ ' .. fa.CIRCLE_PLUS .. '##dep_qr_new'
+		local T_DEL  = fa.TRIANGLE_EXCLAMATION .. su8' Удаление ответа ' .. fa.TRIANGLE_EXCLAMATION .. '##dep_qr_del'
+		local T_WARN = fa.TRIANGLE_EXCLAMATION .. su8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##dep_qr_warn'
+
+		local function load_form(name, text)
+			imgui.StrCopy(ed.name_buf, u8(tostring(name or '')))
+			imgui.StrCopy(ed.text_buf, u8(tostring(text or '')))
+			ed.snap = { name = buf_raw(ed.name_buf, 64), text = buf_raw(ed.text_buf, 512) }
+			ed.form_err = nil
+		end
+		local function form_dirty()
+			if not ed.snap then return false end
+			if buf_raw(ed.name_buf, 64) ~= ed.snap.name then return true end
+			if buf_raw(ed.text_buf, 512) ~= ed.snap.text then return true end
+			return false
+		end
+		local function save_form(is_new)
+			local nm = buf_cp(ed.name_buf, 64)
+			local tx = buf_cp(ed.text_buf, 512)
+			if nm:gsub('%s', '') == '' or tx:gsub('%s', '') == '' then return false end
+			local lst = replies()
+			if is_new then
+				lst[#lst + 1] = { name = nm, text = tx }
+			else
+				local r = lst[ed.form_index or 0]
+				if r then r.name = nm; r.text = tx end
+			end
+			persist()
+			ed.form_err = nil
+			return true
+		end
+
+		if ed.want_open then
+			ed.want_open = false
+			ed.opened = true
+			ed.form_open = false
+			ed.form_want = false
+			ed.form_close_want = false
+			ed.warn_open = false
+			ed.warn_want = false
+			ed.del_open = false
+			imgui.OpenPopup(T_MAIN)
+		end
+
+		local win_w = math.min(600 * dpi, sizeX - 20 * dpi)
+		local win_h = math.min(430 * dpi, sizeY - 20 * dpi)
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+		imgui.SetNextWindowSize(imgui.ImVec2(win_w, win_h), imgui.Cond.Always)
+
+		if imgui.BeginPopupModal(T_MAIN, nil,
+			imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
+			change_dpi()
+
+			local list = replies()
+			local btn_h  = 25 * dpi
+			local frame_h = imgui.GetFrameHeight()
+			local q = buf_cp(ed.search_buf, 64):lower()
+
+			local function matches(r)
+				if type(r) ~= 'table' then return false end
+				if q == '' then return true end
+				local nm = tostring(r.name or ''):lower()
+				local tx = tostring(r.text or ''):lower()
+				return (nm:find(q, 1, true) or tx:find(q, 1, true)) and true or false
+			end
+			local shown = 0
+			for _, r in ipairs(list) do if matches(r) then shown = shown + 1 end end
+
+			imgui.AlignTextToFramePadding()
+			local cnt_txt = (q ~= '') and (shown .. ' / ' .. #list) or tostring(#list)
+			imgui.TextColored(gray, '%s', fa.LIST .. ' ' .. su8(cnt_txt))
+			imgui.SameLine()
+			imgui.PushItemWidth(-1)
+			imgui.InputTextWithHint('##dep_qr_search', su8'Поиск по названию и тексту...', ed.search_buf, 64)
+			imgui.PopItemWidth()
+			imgui.Separator()
+
+			local reserve = 1 + sp + frame_h + sp + 1 + sp + btn_h + sp
+			local list_h = math.max(90 * dpi, imgui.GetContentRegionAvail().y - reserve)
+
+			if imgui.BeginChild('##dep_qr_list', imgui.ImVec2(-1, list_h), true) then
+				local cw = imgui.GetWindowContentRegionMax().x - imgui.GetWindowContentRegionMin().x
+				local icon_w = imgui.CalcTextSize(fa.PEN_TO_SQUARE).x + imgui.CalcTextSize(fa.TRASH_CAN).x
+					+ 4 * st.FramePadding.x + st.ItemSpacing.x
+				local name_w = math.max(80 * dpi, cw - icon_w - st.ItemSpacing.x)
+
+				if #list == 0 then
+					imgui.NewLine()
+					imgui.TextColored(gray, '%s', fa.CIRCLE_INFO .. su8' Быстрых ответов пока нет.')
+					imgui.TextDisabled('%s', su8'Нажмите «Добавить», чтобы создать первый.')
+				end
+
+				for i = 1, #list do
+					local r = list[i]
+					if matches(r) then
+						local nm = tostring(r.name or '')
+						local tx = tostring(r.text or '')
+						local name_s, name_tr = fit(nm, name_w)
+						imgui.TextColored(accent, '%s', name_s)
+						if name_tr and imgui.IsItemHovered() then imgui.SetTooltip('%s', u8(nm)) end
+						if imgui.IsItemClicked() then
+							ed.form_mode = 'edit'
+							ed.form_index = i
+							load_form(nm, tx)
+							ed.form_want = true
+						end
+						imgui.SameLine()
+						imgui.SetCursorPosX(imgui.GetWindowContentRegionMax().x - icon_w)
+						if imgui.SmallButton(fa.PEN_TO_SQUARE .. '##dep_qr_e' .. i) then
+							ed.form_mode = 'edit'
+							ed.form_index = i
+							load_form(nm, tx)
+							ed.form_want = true
+						end
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Изменить ответ') end
+						imgui.SameLine()
+						if imgui.SmallButton(fa.TRASH_CAN .. '##dep_qr_d' .. i) then
+							ed.del_index = i
+							ed.del_want = true
+						end
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Удалить ответ') end
+
+						local text_s, text_tr = fit(tx, cw)
+						imgui.TextDisabled('%s', text_s)
+						if text_tr and imgui.IsItemHovered() then imgui.SetTooltip('%s', u8(tx)) end
+						imgui.Separator()
+					end
+				end
+
+				if #list > 0 and shown == 0 then
+					imgui.NewLine()
+					imgui.TextColored(gray, '%s', fa.MAGNIFYING_GLASS .. su8' Ничего не найдено.')
+					imgui.TextDisabled('%s', su8'Измените поисковый запрос.')
+				end
+			end
+			imgui.EndChild()
+
+			imgui.Separator()
+			local br_off = not ed.brackets_cb[0]
+			if br_off then
+				imgui.PushStyleColor(imgui.Col.Text, gray)
+				imgui.PushStyleColor(imgui.Col.CheckMark, gray)
+			end
+			if imgui.Checkbox(su8'Включить отображение [] в тегах организаций##dep_qr_brackets', ed.brackets_cb) then
+				modules.departament.data.show_brackets = ed.brackets_cb[0]
+				if D.checkbox and D.checkbox.show_brackets then
+					D.checkbox.show_brackets[0] = ed.brackets_cb[0]
+				end
+				persist()
+			end
+			if br_off then imgui.PopStyleColor(2) end
+			if imgui.IsItemHovered() then
+				imgui.SetTooltip(su8'Влияет на подстановку тега организации в текстах рации.')
+			end
+
+			imgui.Separator()
+			local bw2 = imgui.GetMiddleButtonX(2)
+			if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##dep_qr_close', imgui.ImVec2(bw2, btn_h)) then
+				ed.opened = false
+				imgui.CloseCurrentPopup()
+			end
+			imgui.SameLine()
+			blue_push()
+			if imgui.Button(fa.CIRCLE_PLUS .. su8' Добавить##dep_qr_add', imgui.ImVec2(bw2, btn_h)) then
+				ed.form_mode = 'new'
+				ed.form_index = 0
+				load_form('', '')
+				ed.form_want = true
+			end
+			imgui.PopStyleColor(4)
+			if imgui.IsItemHovered() then imgui.SetTooltip(su8'Создать новый быстрый ответ') end
+
+			if ed.form_want and not ed.form_open then
+				ed.form_want = false
+				ed.form_open = true
+				imgui.OpenPopup(ed.form_mode == 'new' and T_NEW or T_EDIT)
+			end
+
+			local function form_body(is_new)
+				if ((ed.form_mode == 'new') and true or false) ~= is_new then return end
+
+				local fw = math.min(560 * dpi, sizeX - 30 * dpi)
+				local lh = imgui.GetTextLineHeight()
+				local frh = imgui.GetFrameHeight()
+				local bh = 25 * dpi
+				local prev_h = math.max(2 * lh + 2 * st.WindowPadding.y, 52 * dpi)
+				local has_err = ed.form_err ~= nil
+				local text_h = 110 * dpi
+
+				local function total_h(th)
+					local items = lh + frh + lh + th + lh + prev_h + bh + 1
+					local gaps = (has_err and 9 or 8) * sp
+					return frh + 2 * st.WindowPadding.y + items + (has_err and lh or 0) + gaps
+				end
+				local fh = total_h(text_h)
+				local fh_max = sizeY - 30 * dpi
+				if fh > fh_max then
+					text_h = math.max(60 * dpi, text_h - (fh - fh_max))
+					fh = math.min(total_h(text_h), fh_max)
+				end
+
+				imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+				imgui.SetNextWindowSize(imgui.ImVec2(fw, fh), imgui.Cond.Always)
+				local title = is_new and T_NEW or T_EDIT
+				if imgui.BeginPopupModal(title, nil,
+					imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
+					change_dpi()
+
+					if ed.form_close_want then
+						ed.form_close_want = false
+						ed.snap = nil
+						ed.form_err = nil
+						imgui.CloseCurrentPopup()
+					end
+
+					local ew = fw - 2 * st.WindowPadding.x
+					local name_raw = buf_cp(ed.name_buf, 64)
+					local text_raw = buf_cp(ed.text_buf, 512)
+
+					imgui.Text('%s', fa.SIGNATURE .. su8' Название:')
+					imgui.PushItemWidth(ew)
+					if is_new then
+						imgui.InputTextWithHint('##dep_qr_f_name', su8'Например: Принято', ed.name_buf, 64)
+					else
+						imgui.InputText('##dep_qr_f_name', ed.name_buf, 64)
+					end
+					imgui.PopItemWidth()
+
+					imgui.Text('%s', fa.COMMENTS .. su8' Текст ответа:')
+					imgui.InputTextMultiline('##dep_qr_f_text', ed.text_buf, 512, imgui.ImVec2(ew, text_h))
+
+					imgui.Text('%s', fa.WALKIE_TALKIE .. su8' Пример в чате:')
+					if imgui.BeginChild('##dep_qr_f_prev', imgui.ImVec2(ew, prev_h), true) then
+						if text_raw == '' then
+							imgui.TextDisabled(su8'Введите текст ответа выше.')
+						else
+							imgui.PushTextWrapPos(imgui.GetCursorPosX() + ew - 2 * st.WindowPadding.x)
+							imgui.TextColored(green, '%s', u8(resolved(text_raw)))
+							imgui.PopTextWrapPos()
+						end
+					end
+					imgui.EndChild()
+
+					if has_err then
+						imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. ' ' .. su8(ed.form_err))
+					end
+
+					imgui.Separator()
+					local fb = imgui.GetMiddleButtonX(2)
+					if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##dep_qr_f_cancel', imgui.ImVec2(fb, bh)) then
+						if form_dirty() then
+							ed.warn_want = true
+						else
+							ed.snap = nil
+							ed.form_err = nil
+							imgui.CloseCurrentPopup()
+						end
+					end
+					if imgui.IsItemHovered() and form_dirty() then
+						imgui.SetTooltip(su8'Есть несохранённые изменения - будет показано предупреждение.')
+					end
+					imgui.SameLine()
+					local can_save = name_raw:gsub('%s', '') ~= '' and text_raw:gsub('%s', '') ~= ''
+					if can_save then blue_push() else gray_push() end
+					if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##dep_qr_f_save', imgui.ImVec2(fb, bh)) then
+						if save_form(is_new) then
+							ed.snap = nil
+							imgui.CloseCurrentPopup()
+						else
+							ed.form_err = 'Заполните название и текст ответа.'
+						end
+					end
+					imgui.PopStyleColor(4)
+					if imgui.IsItemHovered() and not can_save then
+						imgui.SetTooltip(su8'Название и текст не должны быть пустыми.')
+					end
+
+					if ed.warn_want and not ed.warn_open then
+						ed.warn_want = false
+						ed.warn_open = true
+						imgui.OpenPopup(T_WARN)
+					end
+					imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+					if imgui.BeginPopupModal(T_WARN, nil,
+						imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+						change_dpi()
+						imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Ответ изменён и не сохранён.')
+						imgui.TextDisabled('%s', su8'Если закрыть без сохранения, правки будут потеряны.')
+						imgui.Separator()
+						local ww = 165 * dpi
+						if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##dep_qr_w_close', imgui.ImVec2(ww, bh)) then
+							ed.form_close_want = true
+							imgui.CloseCurrentPopup()
+						end
+						if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть без сохранения - правки будут потеряны.') end
+						imgui.SameLine()
+						local wcan = name_raw:gsub('%s', '') ~= '' and text_raw:gsub('%s', '') ~= ''
+						if wcan then blue_push() else gray_push() end
+						if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##dep_qr_w_save', imgui.ImVec2(ww, bh)) then
+							if save_form(is_new) then
+								ed.form_close_want = true
+								imgui.CloseCurrentPopup()
+							else
+								ed.form_err = 'Заполните название и текст ответа.'
+								imgui.CloseCurrentPopup()
+							end
+						end
+						imgui.PopStyleColor(4)
+						if imgui.IsItemHovered() and not wcan then
+							imgui.SetTooltip(su8'Название и текст не должны быть пустыми.')
+						end
+						imgui.PopFont()
+						imgui.EndPopup()
+					else
+						ed.warn_open = false
+					end
+
+					imgui.PopFont()
+					imgui.EndPopup()
+				else
+					if ed.form_open then
+						if form_dirty() then
+							ed.form_want = true
+							ed.warn_want = true
+						else
+							ed.form_open = false
+							ed.form_err = nil
+							ed.snap = nil
+							ed.warn_open = false
+							ed.warn_want = false
+						end
+					end
+				end
+			end
+
+			form_body(false)
+			form_body(true)
+
+			if ed.del_want and not ed.del_open then
+				ed.del_want = false
+				ed.del_open = true
+				imgui.OpenPopup(T_DEL)
+			end
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+			if imgui.BeginPopupModal(T_DEL, nil,
+				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+				change_dpi()
+				local lst = replies()
+				local r = lst[ed.del_index or 0]
+				if r then
+					imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Удалить быстрый ответ?')
+					imgui.Text('%s', u8(tostring(r.name or '')))
+					imgui.PushTextWrapPos(imgui.GetCursorPosX() + 320 * dpi)
+					imgui.TextDisabled('%s', u8(tostring(r.text or '')))
+					imgui.PopTextWrapPos()
+					imgui.Separator()
+					local dw = 160 * dpi
+					if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##dep_qr_d_no', imgui.ImVec2(dw, btn_h)) then
+						ed.del_index = nil
+						imgui.CloseCurrentPopup()
+					end
+					imgui.SameLine()
+					imgui.PushStyleColor(imgui.Col.Text, danger)
+					if imgui.Button(fa.TRASH_CAN .. su8' Удалить##dep_qr_d_yes', imgui.ImVec2(dw, btn_h)) then
+						imgui.PopStyleColor()
+						local idx = ed.del_index or 0
+						if lst[idx] then
+							table.remove(lst, idx)
+							persist()
+						end
+						ed.del_index = nil
+						imgui.CloseCurrentPopup()
+					else
+						imgui.PopStyleColor()
+					end
+				else
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.del_open = false
+				ed.del_want = false
+			end
+
+			imgui.PopFont()
+			imgui.EndPopup()
+		else
+			if ed.opened then
+				ed.opened = false
+				ed.form_open = false
+				ed.form_want = false
+				ed.form_close_want = false
+				ed.warn_open = false
+				ed.warn_want = false
+				ed.del_open = false
+				ed.del_want = false
+				ed.del_index = nil
+				ed.form_err = nil
+				ed.snap = nil
+			end
+		end
+	end
+)
+imgui.OnFrame(
+	function()
+		local e = MODULE.SobesEditor
+		if not (e and (e.want_open or e.opened)) then return false end
+		return (modules and modules.sobes and type(modules.sobes.data) == 'table') and true or false
+	end,
+	function()
+		local ed = MODULE.SobesEditor
+		if not ed then return end
+		local st = imgui.GetStyle()
+		local dpi = settings.ui.dpi
+		local sp = st.ItemSpacing.y
+		local is_light = (settings.ui.theme == 2)
+		local gray   = is_light and imgui.ImVec4(0.42, 0.44, 0.48, 1.0) or imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+		local green  = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
+		local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
+		local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
+		local danger = imgui.ImVec4(0.90, 0.35, 0.35, 1.0)
+		local idle_bg  = is_light and imgui.ImVec4(0.82, 0.83, 0.86, 1) or imgui.ImVec4(0.14, 0.15, 0.18, 1)
+		local idle_hov = is_light and imgui.ImVec4(0.74, 0.76, 0.80, 1) or imgui.ImVec4(0.20, 0.22, 0.27, 1)
+		local idle_act = is_light and imgui.ImVec4(0.66, 0.69, 0.74, 1) or imgui.ImVec4(0.24, 0.27, 0.33, 1)
+		local off_bg   = is_light and imgui.ImVec4(0.88, 0.89, 0.91, 1) or gray
+
+		local function gray_push()
+			imgui.PushStyleColor(imgui.Col.Text, gray)
+			imgui.PushStyleColor(imgui.Col.Button, off_bg)
+			imgui.PushStyleColor(imgui.Col.ButtonHovered, off_bg)
+			imgui.PushStyleColor(imgui.Col.ButtonActive, off_bg)
+		end
+		local function blue_push()
+			imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
+			imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
+			imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
+			imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+		end
+		local function dark_push()
+			imgui.PushStyleColor(imgui.Col.Button, idle_bg)
+			imgui.PushStyleColor(imgui.Col.ButtonHovered, idle_hov)
+			imgui.PushStyleColor(imgui.Col.ButtonActive, idle_act)
+		end
+		local function buf_raw(b, n)
+			if not b then return '' end
+			return (ffi.string(b, n):match('^[^%z]*') or '')
+		end
+		local function buf_cp(b, n)
+			local s = buf_raw(b, n)
+			if s == '' then return '' end
+			local d = u8:decode(s)
+			return type(d) == 'string' and d or s
+		end
+		local function clip_bytes(s, n)
+			if #s <= n then return s end
+			local cut = s:sub(1, n)
+			while #cut > 0 do
+				local b = cut:byte(#cut)
+				if b >= 0x80 and b < 0xC0 then cut = cut:sub(1, #cut - 1)
+				elseif b >= 0xC0 then cut = cut:sub(1, #cut - 1); break
+				else break end
+			end
+			return cut
+		end
+		local function sobes_preview_lines(raw)
+			local my = modules.player.data or {}
+			local sample = {
+				nick = 'Ivan_Ivanov', id = '100',
+				my_name = tostring(my.name_surname or 'Ivan_Ivanov'),
+				my_rank = tostring(my.fraction_rank or 'Сотрудник'),
+				my_tag = tostring(my.fraction_tag or 'LSPD'),
+			}
+			local out = {}
+			for line in tostring(raw or ''):gmatch('[^&\r\n]+') do
+				line = line:gsub('^%s+', ''):gsub('%s+$', '')
+				if line ~= '' then
+					for k, v in pairs(sample) do
+						line = line:gsub('{' .. k .. '}', (v:gsub('%%', '%%%%')))
+					end
+					if type(apply_binder_tags) == 'function' then
+						local ok, r = pcall(apply_binder_tags, line)
+						if ok and type(r) == 'string' then line = r end
+					end
+					out[#out + 1] = { s = line, cmd = (line:sub(1, 1) == '/') }
+				end
+			end
+			return out
+		end
+		local function join_lines(txt)
+			txt = tostring(txt or ''):gsub('\r\n', '\n'):gsub('\r', '\n')
+			local ls = {}
+			for line in txt:gmatch('[^\n]+') do
+				line = line:gsub('^%s+', ''):gsub('%s+$', '')
+				if line ~= '' then ls[#ls + 1] = line end
+			end
+			return table.concat(ls, '\n')
+		end
+		local function lines_count(txt)
+			local n = 0
+			for line in tostring(txt or ''):gmatch('[^\r\n]+') do
+				if line:gsub('%s', '') ~= '' then n = n + 1 end
+			end
+			return n
+		end
+
+		local MAIN_FIXED = {
+			{ key = 'docs',   lk = 'docs_label',   tk = 'docs',        ck = 'docs_cd',   def = 3,   name = 'Документы' },
+			{ key = 'about',  lk = 'about_label',  tk = 'about',       ck = 'about_cd',  def = 3,   name = 'О фракции' },
+			{ key = 'start',  lk = 'start_label',  tk = 'start_text',  ck = 'start_cd',  def = 1.5, name = 'Начало собеседования' },
+			{ key = 'passed', lk = 'passed_label', tk = 'passed_text', ck = 'passed_cd', def = 1,   name = 'Собеседование пройдено' },
+			{ key = 'invite', lk = 'invite_label', tk = 'invite_text', ck = 'invite_cd', def = 1,   name = 'Приглашение' },
+		}
+		local TABS = {
+			{ id = 'questions', icon = fa.CIRCLE_QUESTION, label = 'Вопросы' },
+			{ id = 'refusals',  icon = fa.CIRCLE_XMARK,    label = 'Отказы' },
+			{ id = 'main',      icon = fa.BOOKMARK,        label = 'Основное' },
+		}
+
+		local function qr()
+			local d = modules.sobes.data
+			d.sobes_quick_replies = d.sobes_quick_replies or {}
+			local q = d.sobes_quick_replies
+			q.questions, q.refusals, q.main = q.questions or {}, q.refusals or {}, q.main or {}
+			return d, q
+		end
+		local function mk_row(label, text, cd, key, fixed)
+			return {
+				key = key, fixed = fixed or false,
+				label = imgui.new.char[128](su8(tostring(label or ''))),
+				text = imgui.new.char[1024](su8(tostring(text or ''):gsub('&', '\n'))),
+				cd = tonumber(cd) or 3,
+			}
+		end
+		local function commit(row)
+			if not row then return end
+			row.label_s = buf_cp(row.label, 128)
+			row.text_s = buf_cp(row.text, 1024)
+		end
+		local function row_label(row, idx)
+			local s = buf_cp(row.label, 128):gsub('^%s+', ''):gsub('%s+$', '')
+			if s ~= '' then return s end
+			if row.fixed and MAIN_FIXED[idx] then return MAIN_FIXED[idx].name end
+			return '(без названия)'
+		end
+		local function build(kind)
+			local _, q = qr()
+			local rows = {}
+			if kind == 'main' then
+				local m = q.main
+				for i, f in ipairs(MAIN_FIXED) do
+					rows[i] = mk_row(m[f.lk] or f.name, m[f.tk] or '', m[f.ck] or f.def, f.key, true)
+				end
+				for _, it in ipairs(m.items or {}) do
+					rows[#rows + 1] = mk_row(it.label, it.text, it.cd, nil, false)
+				end
+			else
+				for _, it in ipairs(q[kind] or {}) do
+					rows[#rows + 1] = mk_row(it.label or it.name, it.text, it.cd, nil, false)
+				end
+			end
+			for _, row in ipairs(rows) do commit(row) end
+			return rows
+		end
+		local function build_all()
+			return { questions = build('questions'), refusals = build('refusals'), main = build('main') }
+		end
+		local function load_row(row)
+			if not row then ed.snap = nil; ed.cd_for = nil; return end
+			ed.snap = { label = buf_raw(row.label, 128), text = buf_raw(row.text, 1024), cd = tonumber(row.cd) or 3 }
+			if not ed.cd_slider then ed.cd_slider = imgui.new.float(3) end
+			ed.cd_slider[0] = tonumber(row.cd) or 3
+			ed.cd_for = tostring(row)
+		end
+		local function row_dirty()
+			local row = ed.rows and ed.rows[ed.sel or 0]
+			if not (row and ed.snap) then return false end
+			if buf_raw(row.text, 1024) ~= ed.snap.text then return true end
+			if math.abs((tonumber(row.cd) or 3) - ed.snap.cd) > 0.01 then return true end
+			if not row.fixed and buf_raw(row.label, 128) ~= ed.snap.label then return true end
+			return false
+		end
+		local function read_rows(kind)
+			local out = {}
+			for i, row in ipairs(ed.data[kind] or {}) do
+				commit(row)
+				local label = row.label_s:gsub('^%s+', ''):gsub('%s+$', '')
+				if label == '' and row.fixed and MAIN_FIXED[i] then label = MAIN_FIXED[i].name end
+				out[#out + 1] = { label = label, text = join_lines(row.text_s), cd = tonumber(row.cd) or 3 }
+			end
+			return out
+		end
+		local function any_unsaved()
+			if not ed.data then return false end
+			if row_dirty() then return true end
+			local _, q = qr()
+			for _, kind in ipairs({ 'questions', 'refusals' }) do
+				local src, cur = q[kind] or {}, ed.data[kind] or {}
+				if #src ~= #cur then return true end
+				for i, row in ipairs(cur) do
+					commit(row)
+					local s = src[i] or {}
+					if row.label_s ~= tostring(s.label or s.name or '') then return true end
+					if join_lines(row.text_s) ~= tostring(s.text or '') then return true end
+					if math.abs((tonumber(row.cd) or 3) - (tonumber(s.cd) or 3)) > 0.01 then return true end
+				end
+			end
+			local m, cur = q.main, ed.data.main or {}
+			if #cur < #MAIN_FIXED then return true end
+			for i, f in ipairs(MAIN_FIXED) do
+				local row = cur[i]
+				if not row then return true end
+				commit(row)
+				if row.label_s ~= tostring(m[f.lk] or f.name) then return true end
+				if join_lines(row.text_s) ~= tostring(m[f.tk] or '') then return true end
+				if math.abs((tonumber(row.cd) or f.def) - (tonumber(m[f.ck]) or f.def)) > 0.01 then return true end
+			end
+			local items = m.items or {}
+			if (#cur - #MAIN_FIXED) ~= #items then return true end
+			for i, it in ipairs(items) do
+				local row = cur[#MAIN_FIXED + i]
+				if not row then return true end
+				commit(row)
+				if row.label_s ~= tostring(it.label or '') then return true end
+				if join_lines(row.text_s) ~= tostring(it.text or '') then return true end
+				if math.abs((tonumber(row.cd) or 3) - (tonumber(it.cd) or 3)) > 0.01 then return true end
+			end
+			return false
+		end
+		local function do_save()
+			local d, q = qr()
+			q.questions = read_rows('questions')
+			q.refusals = read_rows('refusals')
+			local main_rows = read_rows('main')
+			local m = q.main
+			for i, f in ipairs(MAIN_FIXED) do
+				local row = main_rows[i]
+				if row then m[f.lk] = row.label; m[f.tk] = row.text; m[f.ck] = row.cd end
+			end
+			local items = {}
+			for i = #MAIN_FIXED + 1, #main_rows do items[#items + 1] = main_rows[i] end
+			m.items = items
+			d.cleared_docs = (tostring(m.docs or '') == '')
+			d.cleared_about = (tostring(m.about or '') == '')
+			d.cleared_questions = (#q.questions == 0)
+			d.cleared_refusals = (#q.refusals == 0)
+			d.initialized = true
+			save_module('sobes')
+			notify('saves', '[' .. CHAT_PREFIX .. '] {ffffff}Настройки собеседования сохранены.', message_color)
+			load_row(ed.rows and ed.rows[ed.sel or 0])
+		end
+		local function select_row(idx)
+			commit(ed.rows and ed.rows[ed.sel or 0])
+			ed.sel = idx
+			load_row(ed.rows[idx])
+		end
+
+		if ed.want_open then
+			ed.want_open = false
+			ed.opened = true
+			ensure_sobes_defaults()
+			ed.tab = ed.tab or 'questions'
+			ed.data = build_all()
+			ed.rows = ed.data[ed.tab]
+			ed.sel = ed.rows[1] and 1 or 0
+			load_row(ed.rows[ed.sel])
+			imgui.OpenPopup(fa.GEAR .. su8' Настройки собеседования ' .. fa.GEAR .. '##sob_editor')
+		end
+
+		local win_w = math.min(600 * dpi, sizeX - 20 * dpi)
+		local win_h = math.min(430 * dpi, sizeY - 20 * dpi)
+		imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+		imgui.SetNextWindowSize(imgui.ImVec2(win_w, win_h), imgui.Cond.Always)
+
+		local close_now = false
+		if imgui.BeginPopupModal(fa.GEAR .. su8' Настройки собеседования ' .. fa.GEAR .. '##sob_editor', nil,
+			imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
+			change_dpi()
+			if not ed.data then
+				ed.data = build_all()
+				ed.tab = ed.tab or 'questions'
+				ed.rows = ed.data[ed.tab]
+				ed.sel = ed.rows[1] and 1 or 0
+				load_row(ed.rows[ed.sel])
+			end
+			ed.tab = ed.tab or 'questions'
+			ed.rows = ed.data[ed.tab]
+			if (ed.sel or 0) > #ed.rows then ed.sel = #ed.rows end
+			local row = ed.rows[ed.sel or 0]
+
+			local line_h  = imgui.GetTextLineHeight()
+			local frame_h = imgui.GetFrameHeight()
+			local btn_h   = 25 * dpi
+			local tool_h  = 22 * dpi
+
+			local inner_w = win_w - 2 * st.WindowPadding.x
+			local tab_w = (inner_w - 2 * st.ItemSpacing.x) / 3
+			for i, t in ipairs(TABS) do
+				if i > 1 then imgui.SameLine() end
+				local active = (ed.tab == t.id)
+				if active then blue_push() else dark_push() end
+				local n = #(ed.data[t.id] or {})
+				local clicked = imgui.Button(t.icon .. ' ' .. su8(t.label) .. ' (' .. n .. ')##sob_tab_' .. t.id, imgui.ImVec2(tab_w, 26 * dpi))
+				imgui.PopStyleColor(active and 4 or 3)
+				if clicked and not active then
+					commit(row)
+					ed.tab = t.id
+					ed.rows = ed.data[t.id]
+					ed.sel = ed.rows[1] and 1 or 0
+					load_row(ed.rows[ed.sel])
+					row = ed.rows[ed.sel or 0]
+				end
+			end
+			imgui.Separator()
+
+			local footer_top = imgui.GetWindowContentRegionMax().y - btn_h
+			local body_h = math.max(110 * dpi, footer_top - imgui.GetCursorPosY() - sp * 2 - 1)
+			local list_w = 200 * dpi
+			local half_w = (list_w - st.ItemSpacing.x) / 2
+			local list_h = math.max(60 * dpi, body_h - tool_h - btn_h - sp * 2)
+
+			imgui.BeginGroup()
+			if imgui.Button(fa.CIRCLE_PLUS .. su8' Добавить##sob_add', imgui.ImVec2(half_w, tool_h)) then
+				commit(row)
+				local label = (ed.tab == 'questions') and 'Новый вопрос' or (ed.tab == 'refusals' and 'Новый отказ' or 'Новый пункт')
+				ed.rows[#ed.rows + 1] = mk_row(label, '', 3, nil, false)
+				ed.sel = #ed.rows
+				load_row(ed.rows[ed.sel])
+				row = ed.rows[ed.sel]
+			end
+			imgui.SameLine()
+			local can_del = row ~= nil and not row.fixed
+			if not can_del then gray_push() end
+			if imgui.Button(fa.TRASH_CAN .. su8' Удалить##sob_del', imgui.ImVec2(half_w, tool_h)) then
+				if can_del then
+					table.remove(ed.rows, ed.sel)
+					ed.sel = math.min(ed.sel, #ed.rows)
+					load_row(ed.rows[ed.sel])
+					row = ed.rows[ed.sel or 0]
+				end
+			end
+			if not can_del then imgui.PopStyleColor(4) end
+			if imgui.IsItemHovered() then
+				if not row then imgui.SetTooltip(su8'Список пуст - добавьте пункт.')
+				elseif row.fixed then imgui.SetTooltip(su8'Системный пункт: его можно менять, но нельзя удалять.') end
+			end
+
+			if imgui.BeginChild('##sob_list', imgui.ImVec2(list_w, list_h), true) then
+				if #ed.rows == 0 then imgui.TextDisabled(su8'Список пуст') end
+				if ed.tab == 'main' then imgui.TextDisabled(su8'Системные:') end
+				for i, r in ipairs(ed.rows) do
+					if ed.tab == 'main' and i == #MAIN_FIXED + 1 then
+						imgui.Separator()
+						imgui.TextDisabled(su8'Свои пункты:')
+					end
+					local name = row_label(r, i)
+					if r.fixed then imgui.PushStyleColor(imgui.Col.Text, accent) end
+					if imgui.Selectable(su8(name) .. '##sob_row_' .. i, ed.sel == i) then
+						select_row(i)
+						row = ed.rows[ed.sel]
+					end
+					if r.fixed then imgui.PopStyleColor() end
+					if imgui.IsItemHovered() then
+						imgui.SetTooltip(su8(name .. '\nСообщений: ' .. lines_count(buf_cp(r.text, 1024)) .. ' · КД: ' .. string.format('%.1f', tonumber(r.cd) or 3) .. ' с'))
+					end
+				end
+			end
+			imgui.EndChild()
+
+			if imgui.Button((fa.ARROWS_ROTATE or fa.CIRCLE_INFO) .. su8' Сбросить##sob_reset', imgui.ImVec2(list_w, btn_h)) then
+				ed.reset_request = true
+			end
+			if imgui.IsItemHovered() then
+				imgui.SetTooltip(su8'Вернуть встроенные вопросы, отказы и тексты. Потребуется подтверждение.')
+			end
+			imgui.EndGroup()
+			imgui.SameLine()
+
+			imgui.BeginGroup()
+			local ed_w = imgui.GetContentRegionAvail().x
+			if row then
+				local fixed_h = line_h * 3 + frame_h + tool_h + sp * 6
+				local flex = math.max(80 * dpi, body_h - fixed_h)
+				local text_h = math.max(40 * dpi, math.floor(flex * 0.55))
+
+				if row.fixed then
+					imgui.TextColored(accent, '%s', fa.LOCK .. su8' Системный пункт - название и текст можно менять')
+				else
+					imgui.Text('%s', fa.TAG .. su8' Название:')
+				end
+				imgui.PushItemWidth(ed_w)
+				imgui.InputText('##sob_label', row.label, 128)
+				imgui.PopItemWidth()
+
+				imgui.Text('%s', fa.FILE_LINES .. su8' Текст в чат:')
+				imgui.InputTextMultiline('##sob_text', row.text, 1024, imgui.ImVec2(ed_w, text_h))
+
+				if imgui.Button(fa.TAGS .. su8' Теги собеседования##sob_tags_open', imgui.ImVec2(ed_w, tool_h)) then
+					ed.tags_want = true
+				end
+
+				imgui.Text('%s', fa.COMMENT .. su8' Пример в чате:')
+				local prev_h = math.max(40 * dpi, body_h - (line_h * 3 + frame_h + tool_h + sp * 6) - text_h)
+				if imgui.BeginChild('##sob_preview', imgui.ImVec2(ed_w, prev_h), true) then
+					local raw = buf_cp(row.text, 1024)
+					local pkey = tostring(row) .. '|' .. raw
+					if ed._prev_key ~= pkey then
+						ed._prev_key = pkey
+						ed._prev_lines = sobes_preview_lines(raw)
+					end
+					local lines = ed._prev_lines or {}
+					if #lines == 0 then
+						imgui.TextDisabled(su8'Введите текст выше.')
+					else
+						for _, ln in ipairs(lines) do
+							if ln.cmd then
+								imgui.TextColored(green, '%s', fa.TERMINAL .. ' ' .. su8(ln.s))
+							else
+								imgui.TextColored(accent, '%s', fa.COMMENT .. ' ' .. su8(ln.s))
+							end
+						end
+					end
+				end
+				imgui.EndChild()
+			else
+				imgui.NewLine()
+				imgui.TextColored(gray, '%s', fa.CIRCLE_INFO .. su8' Выберите пункт из списка слева или добавьте новый.')
+			end
+			imgui.EndGroup()
+
+			if ed.tags_want and not ed.tags_open then
+				ed.tags_want = false
+				ed.tags_open = true
+				imgui.OpenPopup(fa.TAGS .. su8' Теги собеседования ' .. fa.TAGS .. '##sob_tags')
+			end
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+			imgui.SetNextWindowSize(imgui.ImVec2(math.min(420 * dpi, sizeX - 20 * dpi), math.min(360 * dpi, sizeY - 20 * dpi)), imgui.Cond.Always)
+			if imgui.BeginPopupModal(fa.TAGS .. su8' Теги собеседования ' .. fa.TAGS .. '##sob_tags', nil,
+				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar) then
+				change_dpi()
+				if not ed.tag_search then ed.tag_search = imgui.new.char[64]('') end
+				imgui.PushItemWidth(-1)
+				imgui.InputTextWithHint('##sob_tag_search', su8'Поиск тега...', ed.tag_search, 64)
+				imgui.PopItemWidth()
+				imgui.Separator()
+				local q = buf_cp(ed.tag_search, 64):lower()
+				local target = ed.rows and ed.rows[ed.sel or 0]
+				local list_h = math.max(80 * dpi, imgui.GetContentRegionAvail().y - btn_h - sp * 3 - (target and 0 or (line_h + sp)))
+				if imgui.BeginChild('##sob_tag_list', imgui.ImVec2(-1, list_h), true) then
+					local function emit(key, desc)
+						if q ~= '' and not (key:lower():find(q, 1, true) or desc:lower():find(q, 1, true)) then return end
+						if imgui.Selectable(su8(key) .. '##sobtag_' .. key, false, 0, imgui.ImVec2(170 * dpi, 0)) then
+							if target then
+								local cur = buf_raw(target.text, 1024)
+								local add = ((cur ~= '' and not cur:find('%s$')) and ' ' or '') .. key
+								imgui.StrCopy(target.text, su8(clip_bytes(cur .. add, 1000)))
+							end
+						end
+						imgui.SameLine(0, 8 * dpi)
+						imgui.TextDisabled('%s', su8(desc))
+					end
+					imgui.TextColored(accent, '%s', su8'Собеседование')
+					emit('{nick}', 'Ник кандидата')
+					emit('{id}', 'ID кандидата')
+					emit('{my_name}', 'Ваше И.Фамилия')
+					emit('{my_rank}', 'Ваш ранг')
+					emit('{my_tag}', 'Тег вашей фракции')
+					imgui.Separator()
+					imgui.TextColored(accent, '%s', su8'Служебные')
+					emit('{wait(1500)}', 'Пауза в мс')
+					emit('{pause}', 'Пауза до подтверждения')
+					local last_cat = nil
+					for _, tag in ipairs((MODULE.Binder and MODULE.Binder.tags) or {}) do
+						local visible = true
+						if type(binder_tag_visible) == 'function' then visible = binder_tag_visible(tag) end
+						if visible and not tostring(tag.key):find('%(') then
+							if tag.category ~= last_cat then
+								imgui.Separator()
+								imgui.TextColored(accent, '%s', su8(tostring(tag.category or '')))
+								last_cat = tag.category
+							end
+							emit('{' .. tag.key .. '}', tostring(tag.description or ''))
+						end
+					end
+				end
+				imgui.EndChild()
+				imgui.Separator()
+				if not target then imgui.TextDisabled(su8'Сначала выберите пункт - вставлять некуда.') end
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##sob_tags_close', imgui.ImVec2(-1, btn_h)) then
+					imgui.CloseCurrentPopup()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.tags_open = false
+			end
+
+			if ed.close_request and not ed.warn_open then
+				ed.warn_open = true
+				imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. su8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##sob_warn')
+			end
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+			if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. su8' Несохранённые изменения ' .. fa.TRIANGLE_EXCLAMATION .. '##sob_warn', nil,
+				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+				change_dpi()
+				imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Настройки собеседования изменены и не сохранены.')
+				imgui.TextDisabled('%s', su8'Если закрыть без сохранения, правки будут потеряны.')
+				imgui.Separator()
+				local w = 165 * dpi
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##sob_warn_close', imgui.ImVec2(w, btn_h)) then
+					ed.close_request = nil
+					imgui.CloseCurrentPopup()
+					close_now = true
+				end
+				if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть без сохранения - правки будут потеряны.') end
+				imgui.SameLine()
+				blue_push()
+				if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##sob_warn_save', imgui.ImVec2(w, btn_h)) then
+					imgui.PopStyleColor(4)
+					do_save()
+					ed.close_request = nil
+					imgui.CloseCurrentPopup()
+					close_now = true
+				else
+					imgui.PopStyleColor(4)
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.warn_open = false
+				ed.close_request = nil
+			end
+
+			imgui.SetCursorPosY(footer_top - sp - 1)
+			imgui.Separator()
+			imgui.SetCursorPosY(footer_top)
+			local bw2 = imgui.GetMiddleButtonX(2)
+			if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##sob_close', imgui.ImVec2(bw2, btn_h)) then
+				if any_unsaved() then ed.close_request = true else close_now = true end
+			end
+			if imgui.IsItemHovered() and row_dirty() then
+				imgui.SetTooltip(su8'Есть несохранённые изменения - будет показано предупреждение.')
+			end
+			imgui.SameLine()
+			local dirty = any_unsaved()
+			if dirty then blue_push() else gray_push() end
+			if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##sob_save', imgui.ImVec2(bw2, btn_h)) then
+				if dirty then do_save() end
+			end
+			imgui.PopStyleColor(4)
+			if imgui.IsItemHovered() then
+				imgui.SetTooltip(su8(dirty and 'Записать вопросы, отказы и основные тексты в конфиг.' or 'Изменений нет.'))
+			end
+
+			if ed.reset_request and not ed.reset_open then
+				ed.reset_open = true
+				imgui.OpenPopup(fa.ARROWS_ROTATE .. su8' Сброс к стандартным ' .. fa.ARROWS_ROTATE .. '##sob_reset_confirm')
+			end
+			imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+			if imgui.BeginPopupModal(fa.ARROWS_ROTATE .. su8' Сброс к стандартным ' .. fa.ARROWS_ROTATE .. '##sob_reset_confirm', nil,
+				imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize) then
+				change_dpi()
+				imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Все вопросы, отказы и основные тексты будут заменены встроенными.')
+				imgui.TextDisabled('%s', su8'Ваши правки будут потеряны без возможности возврата.')
+				imgui.Separator()
+				local w = 150 * dpi
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##sob_reset_no', imgui.ImVec2(w, btn_h)) then
+					ed.reset_request = nil
+					imgui.CloseCurrentPopup()
+				end
+				imgui.SameLine()
+				imgui.PushStyleColor(imgui.Col.Text, danger)
+				if imgui.Button(fa.ARROWS_ROTATE .. su8' Сбросить##sob_reset_yes', imgui.ImVec2(w, btn_h)) then
+					imgui.PopStyleColor()
+					local d, q = qr()
+					local b = d.sobes_builtin or {}
+					q.questions, q.refusals = {}, {}
+					for _, kind in ipairs({ 'questions', 'refusals' }) do
+						for _, it in ipairs(b[kind] or {}) do
+							if type(it) == 'table' then
+								q[kind][#q[kind] + 1] = { label = it.label, text = it.text, cd = tonumber(it.cd) or 3 }
+							end
+						end
+					end
+					local bm, m = b.main or {}, q.main
+					m.docs = tostring(bm.docs or ''); m.about = tostring(bm.about or '')
+					m.docs_label = 'Попросить документы'; m.about_label = 'Расскажите о себе'
+					m.start_label = 'Начать собеседование'
+					m.start_text = 'Здравствуйте, я {my_name} - {my_rank} {my_tag}\nВы пришли к нам на собеседование?'
+					m.passed_label = 'Собеседование пройдено'
+					m.passed_text = '/todo Поздравляю! Вы успешно прошли собеседование!*улыбаясь'
+					m.invite_label = 'Пригласить в организацию'; m.invite_text = '/invite {id}'
+					m.start_cd, m.passed_cd, m.invite_cd = 1.5, 1, 1
+					m.docs_cd, m.about_cd = 3, 3
+					m.items = {}
+					d.cleared_docs, d.cleared_about = false, false
+					d.cleared_questions, d.cleared_refusals = false, false
+					save_module('sobes')
+					ed.data = build_all()
+					ed.rows = ed.data[ed.tab]
+					ed.sel = ed.rows[1] and 1 or 0
+					load_row(ed.rows[ed.sel])
+					ed.reset_request = nil
+					imgui.CloseCurrentPopup()
+				else
+					imgui.PopStyleColor()
+				end
+				imgui.PopFont()
+				imgui.EndPopup()
+			else
+				ed.reset_open = false
+				ed.reset_request = nil
+			end
+
+			if close_now then
+				ed.opened = false
+				ed.close_request = nil
+				ed.warn_open = false
+				ed.data = nil
+				ed.snap = nil
+				imgui.CloseCurrentPopup()
+			end
+			imgui.PopFont()
+			imgui.EndPopup()
+		else
+			if ed.opened then
+				ed.opened = false
+				ed.close_request = nil
+				ed.warn_open = false
+				ed.data = nil
+				ed.snap = nil
+			end
+		end
+	end
+)
+imgui.OnFrame(
 	function() return MODULE.ReportEditor and (MODULE.ReportEditor.want_open or MODULE.ReportEditor.opened) end,
 	function()
 		local ed = MODULE.ReportEditor
@@ -25443,17 +26926,21 @@ imgui.OnFrame(
 		if imgui.BeginPopupModal(fa.PEN_TO_SQUARE .. su8' Редактор докладов', nil, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.NoScrollWithMouse) then
 			change_dpi()
 			local st = imgui.GetStyle()
-			local gray   = imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
+			local is_light = (settings.ui.theme == 2)
+			local gray   = is_light and imgui.ImVec4(0.42, 0.44, 0.48, 1.0) or imgui.ImVec4(0.5, 0.5, 0.5, 0.6)
 			local green  = imgui.ImVec4(0.35, 0.85, 0.45, 1.0)
 			local orange = imgui.ImVec4(1.0, 0.6, 0.2, 1.0)
 			local accent = imgui.ImVec4(0.36, 0.67, 1.0, 1.0)
-			local danger = imgui.ImVec4(0.90, 0.35, 0.35, 1.0)
+			local idle_bg  = is_light and imgui.ImVec4(0.82, 0.83, 0.86, 1) or imgui.ImVec4(0.14, 0.15, 0.18, 1)
+			local idle_hov = is_light and imgui.ImVec4(0.74, 0.76, 0.80, 1) or imgui.ImVec4(0.20, 0.22, 0.27, 1)
+			local idle_act = is_light and imgui.ImVec4(0.66, 0.69, 0.74, 1) or imgui.ImVec4(0.24, 0.27, 0.33, 1)
+			local off_bg   = is_light and imgui.ImVec4(0.88, 0.89, 0.91, 1) or gray
 
 			local function gray_push()
 				imgui.PushStyleColor(imgui.Col.Text, gray)
-				imgui.PushStyleColor(imgui.Col.Button, gray)
-				imgui.PushStyleColor(imgui.Col.ButtonHovered, gray)
-				imgui.PushStyleColor(imgui.Col.ButtonActive, gray)
+				imgui.PushStyleColor(imgui.Col.Button, off_bg)
+				imgui.PushStyleColor(imgui.Col.ButtonHovered, off_bg)
+				imgui.PushStyleColor(imgui.Col.ButtonActive, off_bg)
 			end
 
 			if not ed.name_buf then ed.name_buf = imgui.new.char[64]('') end
@@ -25724,9 +27211,9 @@ imgui.OnFrame(
 					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
 					imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
 				else
-					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.15, 0.18, 1))
-					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.22, 0.27, 1))
-					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.24, 0.27, 0.33, 1))
+					imgui.PushStyleColor(imgui.Col.Button, idle_bg)
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, idle_hov)
+					imgui.PushStyleColor(imgui.Col.ButtonActive, idle_act)
 				end
 				local clicked = imgui.Button(icon .. ' ' .. su8(label) .. '##rep_kind_' .. kind, imgui.ImVec2(w, 26 * dpi))
 				imgui.PopStyleColor(active and 4 or 3)
@@ -26099,28 +27586,21 @@ imgui.OnFrame(
 				local wname = w_builtin and stage_label(ws) or tostring((r.items[ed.sel or 0] or {}).name or ('Вариант ' .. tostring(ed.sel or 0)))
 				imgui.TextColored(orange, '%s', fa.TRIANGLE_EXCLAMATION .. su8' Текст доклада изменён и ещё не сохранён.')
 				imgui.Text('%s', su8('Доклад: ' .. wname))
-				imgui.TextDisabled('%s', su8'Если закрыть без сохранения, правки будут потеряны.')
+				imgui.TextDisabled('%s', su8'Сохраните изменения или закройте редактор без сохранения.')
 				imgui.Separator()
-				if imgui.Button(fa.CIRCLE_XMARK .. su8' Отмена##rep_warn_cancel', imgui.ImVec2(160 * dpi, 25 * dpi)) then
-					ed.close_request = nil
-					imgui.CloseCurrentPopup()
-				end
-				imgui.SameLine()
-				imgui.PushStyleColor(imgui.Col.Text, danger)
-				if imgui.Button(fa.TRASH_CAN .. su8' Не сохранять##rep_warn_discard', imgui.ImVec2(160 * dpi, 25 * dpi)) then
-					imgui.PopStyleColor()
+				local wbw = imgui.GetMiddleButtonX(2)
+				if imgui.Button(fa.CIRCLE_XMARK .. su8' Закрыть##rep_warn_close', imgui.ImVec2(wbw, 25 * dpi)) then
 					revert_draft()
 					ed.close_request = nil
 					imgui.CloseCurrentPopup()
 					close_editor_now = true
-				else
-					imgui.PopStyleColor()
 				end
+				if imgui.IsItemHovered() then imgui.SetTooltip(su8'Закрыть редактор без сохранения - правки будут отменены.') end
 				imgui.SameLine()
 				imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.42, 0.80, 1))
 				imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.22, 0.52, 0.92, 1))
 				imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.12, 0.36, 0.70, 1))
-				if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##rep_warn_save', imgui.ImVec2(160 * dpi, 25 * dpi)) then
+				if imgui.Button(fa.FLOPPY_DISK .. su8' Сохранить##rep_warn_save', imgui.ImVec2(wbw, 25 * dpi)) then
 					imgui.PopStyleColor(3)
 					commit_draft()
 					ed.close_request = nil
@@ -26757,6 +28237,8 @@ if not isMode('none') then
 			local muted  = light and imgui.ImVec4(0.45, 0.45, 0.48, 1) or imgui.ImVec4(0.62, 0.64, 0.68, 1)
 			local accent = light and imgui.ImVec4(0.10, 0.40, 0.75, 1) or imgui.ImVec4(0.36, 0.67, 1.00, 1)
 			local gold   = light and imgui.ImVec4(0.60, 0.42, 0.00, 1) or imgui.ImVec4(1.00, 0.80, 0.25, 1)
+			local dis_bg = light and imgui.ImVec4(0.84, 0.85, 0.87, 1) or imgui.ImVec4(0.19, 0.20, 0.23, 1)
+			local dis_tx = light and imgui.ImVec4(0.56, 0.57, 0.60, 1) or imgui.ImVec4(0.46, 0.48, 0.52, 1)
 
 			local function money(v)
 				local s = tostring(math.floor(tonumber(v) or 0))
@@ -26780,6 +28262,8 @@ if not isMode('none') then
 					if isKeyJustPressed(27) and not IS_MOBILE and not sampIsChatInputActive() and not sampIsDialogActive() then
 						premium.Window[0] = false
 					end
+
+					local my_rank = tonumber(modules.player and modules.player.data and modules.player.data.fraction_rank_number) or 0
 
 					premium.selected = premium.selected or {}
 					local min_a = tonumber(premium.min_amount) or 100000
@@ -26867,7 +28351,7 @@ if not isMode('none') then
 								end
 							end
 							if was_sel then imgui.PopStyleColor() end
-							
+
 							if premium.selected[rank] then
 								ranks[#ranks + 1] = rank
 								players = players + count
@@ -26891,7 +28375,7 @@ if not isMode('none') then
 					if total_players == 0 then
 						imgui.TextDisabled(u8'Нет данных о сотрудниках в форме.')
 					end
-					
+
 					if imgui.Button((fa.ARROWS_ROTATE or fa.CLOCK_ROTATE_LEFT) .. u8' Обновить список сотрудников##premium_refresh', imgui.ImVec2(-1, 22 * dpi)) then
 						if not premium.last_refresh or os.time() - premium.last_refresh > 5 then
 							premium.last_refresh = os.time()
@@ -26949,29 +28433,40 @@ if not isMode('none') then
 						net_toast('Премии выданы: ' .. #list .. ' ранг(ов), сумма $' .. money(sum * #list), { tone = 'ok', title = 'Премии', icon = 'SACK_DOLLAR', sound = true })
 					end
 
+					local function action_button(label, id, col, enabled, tip)
+						if enabled then
+							imgui.PushStyleColor(imgui.Col.Button, col)
+							imgui.PushStyleColor(imgui.Col.ButtonHovered, shade(col, 1.15))
+							imgui.PushStyleColor(imgui.Col.ButtonActive, shade(col, 0.85))
+							imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
+						else
+							imgui.PushStyleColor(imgui.Col.Button, dis_bg)
+							imgui.PushStyleColor(imgui.Col.ButtonHovered, dis_bg)
+							imgui.PushStyleColor(imgui.Col.ButtonActive, dis_bg)
+							imgui.PushStyleColor(imgui.Col.Text, dis_tx)
+						end
+						local clicked = imgui.Button(label .. '##' .. id, imgui.ImVec2(W, 28 * dpi))
+						imgui.PopStyleColor(4)
+						if not enabled and imgui.IsItemHovered() then
+							imgui.SetTooltip(u8(tip))
+						end
+						return clicked and enabled
+					end
+
 					if premium.sending then
 						local p = premium.progress or { done = 0, total = 1 }
 						local frac = (p.total > 0) and (p.done / p.total) or 0
 						imgui.ProgressBar(frac, imgui.ImVec2(-1, 24 * dpi), u8'Выдача... ' .. p.done .. u8' / ' .. p.total)
 						imgui.TextDisabled('Не закрывайте окно до завершения.')
 					else
-						imgui.PushStyleColor(imgui.Col.Button, green)
-						imgui.PushStyleColor(imgui.Col.ButtonHovered, shade(green, 1.15))
-						imgui.PushStyleColor(imgui.Col.ButtonActive, shade(green, 0.85))
-						imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
-						if imgui.Button(fa.SACK_DOLLAR .. u8' Выдать с налички (ранг 9)##premium_cash', imgui.ImVec2(W, 28 * dpi)) then
+						if action_button(fa.SACK_DOLLAR .. u8' Выдать с налички', 'premium_cash',
+							green, my_rank >= 9, 'Доступно только с 9 ранга') then
 							lua_thread.create(give_premium, 1)
 						end
-						imgui.PopStyleColor(4)
-
-						imgui.PushStyleColor(imgui.Col.Button, accent)
-						imgui.PushStyleColor(imgui.Col.ButtonHovered, shade(accent, 1.15))
-						imgui.PushStyleColor(imgui.Col.ButtonActive, shade(accent, 0.85))
-						imgui.PushStyleColor(imgui.Col.Text, imgui.ImVec4(1, 1, 1, 1))
-						if imgui.Button((fa.BUILDING or fa.LANDMARK) .. u8' Выдать с казны (ранг 10)##premium_treasury', imgui.ImVec2(W, 28 * dpi)) then
+						if action_button((fa.BUILDING or fa.LANDMARK) .. u8' Выдать с казны', 'premium_treasury',
+							accent, my_rank >= 10, 'Доступно только с 10 ранга') then
 							lua_thread.create(give_premium, 2)
 						end
-						imgui.PopStyleColor(4)
 					end
 				end)
 
@@ -27257,7 +28752,8 @@ function onScriptTerminate(script, game_quit)
 		if MODULE.InfraredVision then pcall(setInfraredVision, false) end
 		if MODULE.NightVision then pcall(setNightVision, false) end
 		if MODULE.Network and type(MODULE.Network.stop) == 'function' then pcall(MODULE.Network.stop) end
-		if type(logo_release_all) == 'function' then pcall(logo_release_all) end
+		if MODULE.NewYear and type(MODULE.NewYear.stop_music) == 'function' then pcall(MODULE.NewYear.stop_music) end
+		if type(LOGO) == 'table' and type(LOGO.free) == 'function' then pcall(LOGO.free) end
 		if _G.__crosshair_font then
 			pcall(renderFreeFont, _G.__crosshair_font)
 			_G.__crosshair_font, _G.__crosshair_font_nm, _G.__crosshair_font_sz = nil, nil, nil
