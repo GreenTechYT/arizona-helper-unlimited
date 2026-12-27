@@ -891,7 +891,7 @@ function N.draw_settings()
 	local GOLD  = is_light and imgui.ImVec4(0.60, 0.42, 0.00, 1) or imgui.ImVec4(1.00, 0.82, 0.28, 1)
 	local RED   = is_light and imgui.ImVec4(0.70, 0.12, 0.12, 1) or imgui.ImVec4(1.00, 0.42, 0.42, 1)
 	local GREEN = is_light and imgui.ImVec4(0.04, 0.44, 0.20, 1) or imgui.ImVec4(0.36, 0.88, 0.48, 1)
-	local GRAY  = imgui.ImVec4(0.50, 0.50, 0.52, 0.60)
+	local GRAY  = is_light and imgui.ImVec4(0.42, 0.44, 0.48, 1.0) or imgui.ImVec4(0.50, 0.50, 0.52, 0.60)
 	local SNOWC = is_light and imgui.ImVec4(0.20, 0.36, 0.56, 1) or imgui.ImVec4(0.88, 0.94, 1.00, 1)
 	local PANEL = is_light and imgui.ImVec4(0.90, 0.93, 0.97, 1) or imgui.ImVec4(0.13, 0.15, 0.19, 1)
 	local LINEC = is_light and imgui.ImVec4(0.07, 0.40, 0.76, 0.30) or imgui.ImVec4(0.46, 0.82, 1.00, 0.26)
@@ -919,10 +919,11 @@ function N.draw_settings()
 		return cfg.garland == false and cfg.snow == false and cfg.logo == false
 	end
 	local function dim4()
+		local dbg = is_light and imgui.ImVec4(0.88, 0.89, 0.91, 1) or imgui.ImVec4(0.13, 0.13, 0.15, 1)
 		imgui.PushStyleColor(imgui.Col.Text, GRAY)
-		imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.13, 0.13, 0.15, 1))
-		imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.13, 0.13, 0.15, 1))
-		imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.13, 0.13, 0.15, 1))
+		imgui.PushStyleColor(imgui.Col.Button, dbg)
+		imgui.PushStyleColor(imgui.Col.ButtonHovered, dbg)
+		imgui.PushStyleColor(imgui.Col.ButtonActive, dbg)
 	end
 	local function accent4(c)
 		imgui.PushStyleColor(imgui.Col.Button, c)
@@ -940,9 +941,15 @@ function N.draw_settings()
 			if dimmed then dim4()
 			elseif act then accent4(it.col or ICE)
 			else
-				imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.15, 0.18, 1))
-				imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.22, 0.27, 1))
-				imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.24, 0.27, 0.33, 1))
+				if is_light then
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.82, 0.83, 0.86, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.74, 0.76, 0.80, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.66, 0.69, 0.74, 1))
+				else
+					imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.14, 0.15, 0.18, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonHovered, imgui.ImVec4(0.20, 0.22, 0.27, 1))
+					imgui.PushStyleColor(imgui.Col.ButtonActive, imgui.ImVec4(0.24, 0.27, 0.33, 1))
+				end
 			end
 			local ico = it.icon or ''
 			local pre = (ico ~= '') and (ico .. ' ') or ''
@@ -1075,7 +1082,7 @@ function N.draw_settings()
 					imgui.PushStyleColor(imgui.Col.Text, GRAY)
 					imgui.PushStyleColor(imgui.Col.SliderGrab, GRAY)
 					imgui.PushStyleColor(imgui.Col.SliderGrabActive, GRAY)
-					imgui.PushStyleColor(imgui.Col.FrameBg, imgui.ImVec4(0.10, 0.10, 0.12, 0.6))
+					imgui.PushStyleColor(imgui.Col.FrameBg, is_light and imgui.ImVec4(0.88, 0.89, 0.91, 0.9) or imgui.ImVec4(0.10, 0.10, 0.12, 0.6))
 				end
 				imgui.AlignTextToFramePadding()
 				imgui.Text('%s', su8(label))
